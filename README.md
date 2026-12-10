@@ -4,7 +4,7 @@ App de celular (site instalável) para montar e gravar as falas dos lutadores no
 o jogo de luta de zoeira entre amigos.
 
 1. Você põe o **nome** do personagem e conta a **história** dele (digitando ou falando no 🎤).
-2. A IA (**Groq** ou **Claude**, você escolhe) sugere falas de boteco para cada momento da luta.
+2. A IA (**Grok**, da xAI, ou **Claude**, da Anthropic: você escolhe) sugere falas de boteco para cada momento da luta.
 3. Com o amigo do lado, você aperta **● Gravar** em cada fala; ele lê a fala na tela e fala.
 4. O áudio vai direto para o seu **Google Drive**, na pasta do personagem, com o nome do momento.
 
@@ -26,7 +26,7 @@ O app é um site estático (GitHub Pages): ele não pode guardar segredo nenhum.
 um script do Google Apps Script que fica **na sua conta Google**:
 
 - guarda as chaves das IAs (nas Propriedades do script, nunca no app nem aqui no GitHub);
-- pede as falas para a IA e transcreve o ditado (Whisper, no Groq);
+- pede as falas para a IA (Grok ou Claude) e transcreve o ditado (Whisper, no Groq: outra empresa, com "q");
 - salva os áudios no seu Drive em `Fatal Kombate - Falas/<Personagem>/`, junto com um `<nome>_falas.txt`
   que lista a história e o texto de cada áudio.
 
@@ -39,9 +39,11 @@ O celular só sabe o link da ponte e a senha que você escolher.
 2. Apague o que vier no `Código.gs` e cole todo o conteúdo de [`ponte/Codigo.gs`](ponte/Codigo.gs). Salve (Ctrl+S).
 3. Clique na engrenagem (**Configurações do projeto**), desça até **Propriedades do script** e adicione:
    - `SENHA`: uma senha sua (frase comprida e fácil de digitar no celular);
-   - `GROQ_KEY`: a chave do Groq (<https://console.groq.com/keys>); serve para gerar pelo Groq e para o ditado;
-   - `ANTHROPIC_KEY` (opcional): a chave do Claude (<https://console.anthropic.com/settings/keys>),
-     só se quiser gerar pelo Claude. É paga por uso.
+   - `XAI_KEY`: a chave do Grok (<https://console.x.ai>, em API Keys). É paga por uso (compra crédito antes);
+   - `ANTHROPIC_KEY`: a chave do Claude (<https://console.anthropic.com/settings/keys>). Também paga por uso;
+   - `GROQ_KEY`: a chave do Groq (<https://console.groq.com/keys>), só para o ditado (🎤). Grátis.
+
+   Basta uma das duas IAs para gerar falas; com as duas você compara.
 4. Clique em **Implantar → Nova implantação**. No tipo (engrenagem), escolha **App da Web**:
    - Executar como: **Eu**;
    - Quem pode acessar: **Qualquer pessoa** (sem isso o celular não consegue falar com a ponte; a senha protege).
@@ -77,14 +79,16 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   (o áudio velho vai para a lixeira do Drive, que guarda por 30 dias), **✕** tira a fala da lista (no Drive ela fica).
 - Sem internet, o áudio fica guardado no celular e vai para o Drive quando a internet voltar
   (ou quando você tocar no aviso de "esperando para ir ao Drive").
-- Ajustes (⚙): modelo do Groq, capricho do Claude, quantas falas por momento e o filtro de ruído do celular
+- Ajustes (⚙): modelo do Grok, capricho da IA, quantas falas por momento e o filtro de ruído do celular
   (ligado é melhor em bar barulhento; desligado guarda a voz mais crua).
 
 ### Custos
 
-- **Groq:** grátis dentro dos limites da conta (se passar, ele pede para esperar um minuto).
+- **Grok** (4.7 ou 4.3): pago por uso. Cada "Gerar falas" completo custa menos de um centavo de dólar
+  (estimativa; o "Caprichado" gasta mais).
 - **Claude** (Opus 5.5): pago por uso. Cada "Gerar falas" completo custa uns poucos centavos de dólar
   (estimativa; o "Caprichado" gasta mais).
+- **Groq** (ditado): grátis dentro dos limites da conta (se passar, ele pede para esperar um minuto).
 
 ## 4. Levar para o jogo
 
@@ -108,9 +112,12 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   servidor local do app:
 
   ```bash
-  node teste/ponte-local.mjs --groq-falso --claude-falso --testar          # sem internet
-  node teste/ponte-local.mjs --env <.env com API_KEY_GROQ> --testar        # com o Groq de verdade
-  node teste/ponte-local.mjs --env <.env> --claude-falso --servir           # app em http://127.0.0.1:8786
+  node teste/ponte-local.mjs --grok-falso --claude-falso --groq-falso --testar   # sem internet
+  node teste/ponte-local.mjs --env <.env> --grok-falso --claude-falso --testar    # ditado com o Groq de verdade
+  node teste/ponte-local.mjs --env <.env> --grok-falso --claude-falso --servir    # app em http://127.0.0.1:8786
   ```
+
+  O `--env` lê as chaves de um `.env` (`API_KEY_GROQ`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`). Sem o `--grok-falso` /
+  `--claude-falso`, o teste chama o Grok / Claude de verdade e **gasta crédito**.
 
 - `ferramentas/fazer_icones.sh`: refaz os ícones. Depois de mudar o app, suba a versão em `sw.js` (`CACHE`).

@@ -30,8 +30,10 @@ function carregar() {
   let e = {};
   try { e = JSON.parse(localStorage.getItem(CHAVE)) || {}; } catch (x) { e = {}; }
   e.ajustes = Object.assign({
-    ponte: '', senha: '', ia: 'groq', modeloGroq: 'openai/gpt-oss-120b', esforco: 'low', quantas: 4, filtro: true,
+    ponte: '', senha: '', ia: 'grok', modeloGrok: 'grok-4.7', esforco: 'low', quantas: 4, filtro: true,
   }, e.ajustes || {});
+  if (e.ajustes.ia !== 'claude') e.ajustes.ia = 'grok'; // a primeira versão usava o Groq para gerar
+  delete e.ajustes.modeloGroq;
   e.personagens = e.personagens || {};
   if (!e.atual || !e.personagens[e.atual]) {
     const ids = Object.keys(e.personagens);
@@ -400,15 +402,15 @@ async function gerar(momentos, modo) {
   document.querySelectorAll('#bt-gerar, [data-acao="trocar"], [data-acao="mais"]').forEach((b) => { b.disabled = true; });
   let i = 0;
   status.className = 'status';
-  status.textContent = `${aj.ia === 'claude' ? 'Claude' : 'Groq'}: ${ESPERA[0]}`;
+  status.textContent = `${nomeDaIA(aj.ia)}: ${ESPERA[0]}`;
   const giro = setInterval(() => {
     i = (i + 1) % ESPERA.length;
-    status.textContent = `${aj.ia === 'claude' ? 'Claude' : 'Groq'}: ${ESPERA[i]}`;
+    status.textContent = `${nomeDaIA(aj.ia)}: ${ESPERA[i]}`;
   }, 1800);
   const t0 = performance.now();
   try {
     const r = await ponte('gerar', {
-      ia: aj.ia, modeloGroq: aj.modeloGroq, esforco: aj.esforco, quantas: aj.quantas,
+      ia: aj.ia, modeloGrok: aj.modeloGrok, esforco: aj.esforco, quantas: aj.quantas,
       nome: p.nome.trim(), historia: p.historia.trim(), extra: (p.extra || '').trim(), momentos: lista, jaTem,
     });
     let novasTotal = 0;
@@ -422,7 +424,7 @@ async function gerar(momentos, modo) {
     guardar(true);
     desenharMomentos();
     status.className = 'status bom';
-    status.textContent = `${novasTotal} falas novas pelo ${r.ia === 'claude' ? 'Claude' : 'Groq'} (${r.modelo}) em ${((performance.now() - t0) / 1000).toFixed(0)} s.`;
+    status.textContent = `${novasTotal} falas novas pelo ${nomeDaIA(r.ia)} (${r.modelo}) em ${((performance.now() - t0) / 1000).toFixed(0)} s.`;
     if (!momentos) document.querySelector('.momento').scrollIntoView({ behavior: 'smooth' });
   } catch (x) {
     status.className = 'status erro';
@@ -634,11 +636,15 @@ async function ditar(botao) {
 
 // ------------------------------------------------------------------ ajustes
 
+function nomeDaIA(ia) {
+  return ia === 'claude' ? 'Claude' : 'Grok';
+}
+
 function abrirAjustes() {
   const a = estado.ajustes;
   $('aj-ponte').value = a.ponte;
   $('aj-senha').value = a.senha;
-  $('aj-modelo-groq').value = a.modeloGroq;
+  $('aj-modelo-grok').value = a.modeloGrok;
   $('aj-esforco').value = a.esforco;
   $('aj-quantas').value = String(a.quantas);
   $('aj-filtro').checked = !!a.filtro;
@@ -650,7 +656,7 @@ function ajustesDoFormulario() {
   return Object.assign({}, estado.ajustes, {
     ponte: $('aj-ponte').value.trim(),
     senha: $('aj-senha').value,
-    modeloGroq: $('aj-modelo-groq').value,
+    modeloGrok: $('aj-modelo-grok').value,
     esforco: $('aj-esforco').value,
     quantas: parseInt($('aj-quantas').value, 10) || 4,
     filtro: $('aj-filtro').checked,
@@ -663,7 +669,11 @@ async function testarPonte() {
   st.textContent = 'Testando…';
   try {
     const r = await ponte('testar', {}, ajustesDoFormulario());
-    const ias = [r.groq ? 'Groq ✓' : 'Groq ✗ (sem GROQ_KEY)', r.claude ? 'Claude ✓' : 'Claude ✗ (sem ANTHROPIC_KEY)'];
+    const ias = [
+      r.grok ? 'Grok ✓' : 'Grok ✗ (sem XAI_KEY)',
+      r.claude ? 'Claude ✓' : 'Claude ✗ (sem ANTHROPIC_KEY)',
+      r.ditado ? 'Ditado ✓' : 'Ditado ✗ (sem GROQ_KEY)',
+    ];
     st.className = 'status bom';
     st.textContent = `Ponte ok (versão ${r.versao}). ${ias.join(' · ')}. A pasta "${PASTA_RAIZ}" está no seu Drive.`;
   } catch (x) {

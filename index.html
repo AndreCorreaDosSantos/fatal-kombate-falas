@@ -55,7 +55,7 @@
       </label>
 
       <div class="ia-escolha" role="radiogroup" aria-label="Qual IA">
-        <button role="radio" data-ia="groq" class="ia">Groq</button>
+        <button role="radio" data-ia="grok" class="ia">Grok</button>
         <button role="radio" data-ia="claude" class="ia">Claude</button>
       </div>
       <button id="bt-gerar" class="botao grande">Gerar falas</button>
@@ -86,14 +86,14 @@
         <input id="aj-senha" type="password" autocomplete="off">
       </label>
       <label class="campo">
-        <span>Modelo do Groq</span>
-        <select id="aj-modelo-groq">
-          <option value="openai/gpt-oss-120b">gpt-oss-120b (melhor, ~6 s)</option>
-          <option value="qwen/qwen3.8-27b">Qwen 3.8 (mais rápido)</option>
+        <span>Modelo do Grok (xAI, pago por uso)</span>
+        <select id="aj-modelo-grok">
+          <option value="grok-4.7">Grok 4.7 (o melhor)</option>
+          <option value="grok-4.3">Grok 4.3 (mais barato)</option>
         </select>
       </label>
       <label class="campo">
-        <span>Capricho do Claude (Opus 5.5, pago por uso)</span>
+        <span>Capricho da IA (Grok e Claude)</span>
         <select id="aj-esforco">
           <option value="low">Rápido</option>
           <option value="medium">Caprichado (mais lento e mais caro)</option>

@@ -1,8 +1,11 @@
 // Roda a ponte (ponte/Codigo.gs) no PC, imitando o Apps Script, para testar o app sem publicar nada.
 //
-//   node teste/ponte-local.mjs --env <arquivo .env com API_KEY_GROQ> [--claude-falso] [--groq-falso]
+//   node teste/ponte-local.mjs [--grok-falso] [--claude-falso] [--groq-falso] [--env <arquivo .env>]
 //                              [--drive <pasta>] [--servir] [--testar [audio-de-ditado.webm]]
 //
+// --grok-falso / --claude-falso   respostas falsas no lugar do Grok (xAI) / Claude (gerar falas)
+// --groq-falso                    resposta falsa no lugar do Groq (ditado)
+// --env      lê chaves de verdade de um .env (XAI_API_KEY, ANTHROPIC_API_KEY, API_KEY_GROQ...): Grok e Claude GASTAM crédito
 // --servir   abre o app em http://127.0.0.1:8786 e a ponte em http://127.0.0.1:8787/exec (senha "teste123")
 // --testar   roda a sequência de testes direto na ponte e sai (código 1 se algo falhar)
 // O "Drive" falso é uma pasta do PC (--drive); a lixeira dele fica em <pasta>/_lixeira.
@@ -32,6 +35,7 @@ function limparDrive() {
   fs.mkdirSync(DRIVE, { recursive: true });
   fs.writeFileSync(MARCA, '');
 }
+const grokFalso = tem('--grok-falso');
 const claudeFalso = tem('--claude-falso');
 const groqFalso = tem('--groq-falso');
 
@@ -45,12 +49,16 @@ function lerChave(arquivo, nomes) {
   return '';
 }
 const chaveGroq = lerChave(opcao('--env'), ['API_KEY_GROQ', 'GROQ_KEY', 'GROQ_API_KEY']);
+const chaveXai = lerChave(opcao('--env'), ['XAI_API_KEY', 'XAI_KEY', 'API_KEY_XAI', 'GROK_KEY', 'API_KEY_GROK']);
+const chaveClaude = lerChave(opcao('--env'), ['ANTHROPIC_API_KEY', 'ANTHROPIC_KEY', 'API_KEY_ANTHROPIC', 'CLAUDE_KEY']);
 
 // ------------------------------------------------------------------ imitações do Apps Script
 
 const propriedades = new Map([['SENHA', SENHA]]);
 if (chaveGroq || groqFalso) propriedades.set('GROQ_KEY', chaveGroq || 'falsa');
-if (claudeFalso) propriedades.set('ANTHROPIC_KEY', 'falsa');
+if (chaveXai || grokFalso) propriedades.set('XAI_KEY', chaveXai || 'falsa');
+if (chaveClaude || claudeFalso) propriedades.set('ANTHROPIC_KEY', chaveClaude || 'falsa');
+let grokRecusaFormato = false; // para testar: a xAI recusa (400) o pedido completo e a ponte tenta o básico
 
 const PropertiesService = {
   getScriptProperties: () => ({
@@ -173,14 +181,21 @@ const UrlFetchApp = {
       for (const m of corpo.output_config.format.schema.required) falas[m] = [`Fala falsa do Claude para ${m}, porra`, `Outra de ${m}, caralho`, `Mais uma de ${m}`, `Última de ${m}`];
       return respostaFalsa(200, { model: corpo.model, stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(falas) }] });
     }
-    if (url.includes('api.groq.com') && groqFalso) {
-      if (url.includes('transcriptions')) return respostaFalsa(200, { text: 'O Tata é mecânico e bebe pinga.' });
+    if (url.includes('api.x.ai') && grokFalso) {
       const corpo = JSON.parse(pedido.corpo);
+      if (grokRecusaFormato && corpo.text) return respostaFalsa(400, { code: 'Client specified an invalid argument', error: 'Argument not supported: text.format' });
       const falas = {};
       for (const m of ['inicio', 'acerta', 'apanha', 'arremessado', 'vitoria', 'derrota']) {
-        if (corpo.messages[1].content.includes(m)) falas[m] = [`"Fala falsa do Groq para ${m}"`, `Outra de ${m}, porra`, `Outra de ${m}, porra`, `- Mais uma de ${m}`];
+        if (corpo.input[1].content.includes(m)) falas[m] = [`"Fala falsa do Grok para ${m}"`, `Outra de ${m}, porra`, `Outra de ${m}, porra`, `- Mais uma de ${m}`];
       }
-      return respostaFalsa(200, { choices: [{ message: { content: '```json\n' + JSON.stringify(falas) + '\n```' } }] });
+      // Como a API Responses: o texto vem dentro de output[].content[] (sem output_text pronto).
+      return respostaFalsa(200, { model: corpo.model, status: 'completed', output: [
+        { type: 'reasoning', summary: [] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '```json\n' + JSON.stringify(falas) + '\n```' }] },
+      ] });
+    }
+    if (url.includes('api.groq.com') && groqFalso && url.includes('transcriptions')) {
+      return respostaFalsa(200, { text: 'O Tata é mecânico e bebe pinga.' });
     }
     const saida = execFileSync(process.execPath, ['-e', FILHO], { input: JSON.stringify(pedido), maxBuffer: 64 * 1024 * 1024 });
     const r = JSON.parse(String(saida));
@@ -218,29 +233,50 @@ async function testar(audioDitado) {
   let r = chamar({ acao: 'testar', senha: 'errada' });
   ok(!r.ok && /Senha/.test(r.erro), 'senha errada é recusada');
   r = chamar({ acao: 'testar', senha: SENHA });
-  ok(r.ok && r.groq === true && fs.existsSync(path.join(DRIVE, 'Fatal Kombate - Falas')), 'testar cria a pasta raiz', JSON.stringify({ groq: r.groq, claude: r.claude }));
+  ok(r.ok && fs.existsSync(path.join(DRIVE, 'Fatal Kombate - Falas')), 'testar cria a pasta raiz', JSON.stringify({ grok: r.grok, claude: r.claude, ditado: r.ditado }));
+  ok(r.grok === propriedades.has('XAI_KEY') && r.claude === propriedades.has('ANTHROPIC_KEY') && r.ditado === propriedades.has('GROQ_KEY'), 'testar diz quais chaves a ponte tem');
   r = chamar({ acao: 'xyz', senha: SENHA });
   ok(!r.ok, 'ação desconhecida dá erro');
   r = chamar({ acao: 'gerar', senha: SENHA, nome: 'Tata', historia: '' });
   ok(!r.ok && /história/.test(r.erro), 'gerar sem história dá erro');
 
   const historia = 'O Tata é mecânico, vive sujo de graxa, torce pro Vasco e sofre, bebe Brahma e pinga de alambique no bar do Martins, fala "é nóis" toda hora e jura que já foi pegador.';
-  const t0 = Date.now();
-  r = chamar({ acao: 'gerar', senha: SENHA, ia: 'groq', nome: 'Tata', historia, quantas: 4 });
   const todos = ['inicio', 'acerta', 'apanha', 'arremessado', 'vitoria', 'derrota'];
-  ok(r.ok && todos.every((m) => Array.isArray(r.falas[m]) && r.falas[m].length >= 3), 'gerar pelo Groq traz os 6 momentos', `${((Date.now() - t0) / 1000).toFixed(1)} s ${r.erro || ''}`);
-  if (r.ok) for (const m of todos) console.log(`        ${m}: ${r.falas[m].join(' | ')}`);
-  if (groqFalso && r.ok) ok(r.falas.acerta[0] === 'Fala falsa do Groq para acerta' && r.falas.acerta.length === 3, 'limpa aspas, travessão e repetidas');
+  if (propriedades.has('XAI_KEY')) {
+    const t0 = Date.now();
+    r = chamar({ acao: 'gerar', senha: SENHA, ia: 'grok', nome: 'Tata', historia, quantas: 4 });
+    ok(r.ok && r.ia === 'grok' && todos.every((m) => Array.isArray(r.falas[m]) && r.falas[m].length >= 3), 'gerar pelo Grok traz os 6 momentos', `${((Date.now() - t0) / 1000).toFixed(1)} s ${r.modelo || ''} ${r.erro || ''}`);
+    if (r.ok) for (const m of todos) console.log(`        ${m}: ${r.falas[m].join(' | ')}`);
+    if (grokFalso && r.ok) ok(r.falas.acerta[0] === 'Fala falsa do Grok para acerta' && r.falas.acerta.length === 3, 'limpa aspas, travessão e repetidas');
+    let p = pedidosFeitos[pedidosFeitos.length - 1];
+    ok(p.url === 'https://api.x.ai/v1/responses' && p.corpo.model === 'grok-4.7' && p.corpo.reasoning.effort === 'low'
+      && p.corpo.text.format.type === 'json_schema' && p.corpo.text.format.schema.required.join() === todos.join()
+      && p.cabecalhos.includes('Authorization') && !('temperature' in p.corpo), 'pedido ao Grok no formato certo (grok-4.7, esforço low)');
 
-  r = chamar({ acao: 'gerar', senha: SENHA, ia: 'groq', nome: 'Tata', historia, quantas: 3, momentos: ['acerta', 'nada'], jaTem: { acerta: ['Pega essa, arrombado!'] }, extra: 'mais curtas' });
-  ok(r.ok && Object.keys(r.falas).join() === 'acerta', 'gerar só um momento (ignora momento inválido)', r.erro || r.falas.acerta.join(' | '));
-  const ultimo = pedidosFeitos[pedidosFeitos.length - 1];
-  ok(ultimo.corpo && ultimo.corpo.messages[1].content.includes('Pega essa, arrombado!') && ultimo.corpo.messages[1].content.includes('mais curtas'), 'pedido leva as falas que já existem e o pedido extra');
+    r = chamar({ acao: 'gerar', senha: SENHA, ia: 'grok', modeloGrok: 'grok-4.3', esforco: 'medium', nome: 'Tata', historia, quantas: 3, momentos: ['acerta', 'nada'], jaTem: { acerta: ['Pega essa, arrombado!'] }, extra: 'mais curtas' });
+    ok(r.ok && Object.keys(r.falas).join() === 'acerta', 'gerar só um momento (ignora momento inválido)', r.erro || r.falas.acerta.join(' | '));
+    p = pedidosFeitos[pedidosFeitos.length - 1];
+    ok(p.corpo && p.corpo.input[1].content.includes('Pega essa, arrombado!') && p.corpo.input[1].content.includes('mais curtas'), 'pedido leva as falas que já existem e o pedido extra');
+    ok(p.corpo.model === 'grok-4.3' && p.corpo.reasoning.effort === 'medium', 'escolhe o grok-4.3 e o esforço medium');
+    r = chamar({ acao: 'gerar', senha: SENHA, ia: 'grok', modeloGrok: 'gpt-qualquer', nome: 'Tata', historia, momentos: ['apanha'] });
+    ok(pedidosFeitos[pedidosFeitos.length - 1].corpo.model === 'grok-4.7', 'modelo desconhecido vira grok-4.7');
+    if (grokFalso) {
+      grokRecusaFormato = true;
+      const antes = pedidosFeitos.length;
+      r = chamar({ acao: 'gerar', senha: SENHA, ia: 'grok', nome: 'Tata', historia, momentos: ['vitoria'] });
+      grokRecusaFormato = false;
+      ok(r.ok && r.falas.vitoria.length >= 3 && pedidosFeitos.length === antes + 2 && !pedidosFeitos[pedidosFeitos.length - 1].corpo.text, 'se a xAI recusar o formato, tenta de novo só com o básico', r.erro || '');
+    }
+  } else {
+    r = chamar({ acao: 'gerar', senha: SENHA, ia: 'grok', nome: 'Tata', historia });
+    ok(!r.ok && /XAI_KEY/.test(r.erro), 'Grok sem chave avisa');
+  }
 
-  if (claudeFalso) {
+  if (propriedades.has('ANTHROPIC_KEY')) {
     r = chamar({ acao: 'gerar', senha: SENHA, ia: 'claude', nome: 'Tata', historia, quantas: 4, momentos: ['inicio', 'vitoria'], esforco: 'medium' });
     const p = pedidosFeitos[pedidosFeitos.length - 1];
-    ok(r.ok && r.ia === 'claude' && r.falas.vitoria.length === 4, 'gerar pelo Claude (resposta falsa)', r.erro || '');
+    ok(r.ok && r.ia === 'claude' && r.falas.vitoria.length >= 3, 'gerar pelo Claude', r.erro || '');
+    if (r.ok && !claudeFalso) for (const m of ['inicio', 'vitoria']) console.log(`        ${m}: ${r.falas[m].join(' | ')}`);
     ok(p.corpo.model === 'claude-opus-5-5' && p.corpo.fallbacks === 'default' && p.corpo.output_config.effort === 'medium'
       && p.corpo.output_config.format.schema.required.join() === 'inicio,vitoria' && p.cabecalhos.includes('anthropic-version')
       && p.cabecalhos.includes('anthropic-beta') && p.cabecalhos.includes('x-api-key') && !('temperature' in p.corpo), 'pedido ao Claude no formato certo');
@@ -267,8 +303,8 @@ async function testar(audioDitado) {
   r = chamar(Object.assign({}, base, { slug: 'Tata X', arquivo: 'tata_acerta_1.webm', audio }));
   ok(!r.ok, 'slug inválido é recusado');
 
-  if (audioDitado) {
-    const b64 = fs.readFileSync(audioDitado).toString('base64');
+  if (audioDitado || groqFalso) {
+    const b64 = audioDitado ? fs.readFileSync(audioDitado).toString('base64') : Buffer.from('ditado falso').toString('base64');
     r = chamar({ acao: 'transcrever', senha: SENHA, audio: b64, mime: 'audio/webm;codecs=opus' });
     ok(r.ok && r.texto.length > 5, 'transcrever o ditado (Whisper)', r.erro || `"${r.texto}"`);
   }

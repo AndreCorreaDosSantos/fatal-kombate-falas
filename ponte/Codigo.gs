@@ -3,14 +3,15 @@
  *
  * Fica na SUA conta Google (script.google.com) e faz o que um site estático não pode:
  *   - guarda as chaves das IAs (nas Propriedades do script, nunca no app nem no GitHub);
- *   - pede as falas para a IA (Groq ou Claude);
- *   - transcreve o ditado (Whisper, no Groq);
+ *   - pede as falas para a IA (Grok, da xAI, ou Claude, da Anthropic);
+ *   - transcreve o ditado (Whisper, no Groq: outra empresa, com "q");
  *   - salva os áudios no seu Google Drive, em "Fatal Kombate - Falas/<Personagem>/".
  *
  * Propriedades do script (Configurações do projeto > Propriedades do script):
  *   SENHA          a senha que você digita no app (obrigatória)
- *   GROQ_KEY       chave do Groq (gerar falas pelo Groq e transcrever o ditado)
- *   ANTHROPIC_KEY  chave do Claude (opcional: só para gerar falas pelo Claude)
+ *   XAI_KEY        chave do Grok (xAI) para gerar falas pelo Grok
+ *   ANTHROPIC_KEY  chave do Claude para gerar falas pelo Claude
+ *   GROQ_KEY       chave do Groq, só para o ditado (🎤 do nome e da história)
  *
  * Implantar: Implantar > Nova implantação > App da Web > Executar como: Eu >
  * Quem pode acessar: Qualquer pessoa. O link termina em /exec.
@@ -18,10 +19,10 @@
  * (assim o link continua o mesmo).
  */
 
-var VERSAO = 1;
+var VERSAO = 2;
 var PASTA_RAIZ_NOME = 'Fatal Kombate - Falas';
 var MOMENTOS = ['inicio', 'acerta', 'apanha', 'arremessado', 'vitoria', 'derrota'];
-var MODELO_GROQ_PADRAO = 'openai/gpt-oss-120b';
+var MODELOS_GROK = ['grok-4.7', 'grok-4.3'];
 var MODELO_CLAUDE = 'claude-opus-5-5';
 var MODELO_WHISPER = 'whisper-large-v3-turbo';
 
@@ -98,8 +99,9 @@ function testar(props) {
   return {
     ok: true,
     versao: VERSAO,
-    groq: !!props.getProperty('GROQ_KEY'),
+    grok: !!props.getProperty('XAI_KEY'),
     claude: !!props.getProperty('ANTHROPIC_KEY'),
+    ditado: !!props.getProperty('GROQ_KEY'),
     pasta: raiz.getUrl()
   };
 }
@@ -119,14 +121,12 @@ function gerar(req, props) {
   var quantas = Math.min(Math.max(parseInt(req.quantas, 10) || 4, 1), 8);
   var pedido = montarPedido(nome, historia, momentos, quantas, req.jaTem || {}, String(req.extra || '').trim());
 
-  var texto, modelo;
-  if (req.ia === 'claude') {
-    var r1 = chamarClaude(pedido, momentos, req.esforco, props);
-    texto = r1.texto; modelo = r1.modelo;
-  } else {
-    modelo = String(req.modeloGroq || MODELO_GROQ_PADRAO);
-    texto = chamarGroq(pedido, modelo, props);
-  }
+  var ia = req.ia === 'claude' ? 'claude' : 'grok';
+  var esforco = req.esforco === 'medium' ? 'medium' : 'low';
+  var r = ia === 'claude'
+    ? chamarClaude(pedido, momentos, esforco, props)
+    : chamarGrok(pedido, momentos, req.modeloGrok, esforco, props);
+  var texto = r.texto, modelo = r.modelo;
   var bruto = lerJson(texto);
   var falas = {};
   momentos.forEach(function (m) {
@@ -139,7 +139,7 @@ function gerar(req, props) {
       return true;
     }).slice(0, quantas * 2);
   });
-  return { ok: true, ia: req.ia === 'claude' ? 'claude' : 'groq', modelo: modelo, falas: falas };
+  return { ok: true, ia: ia, modelo: modelo, falas: falas };
 }
 
 function montarPedido(nome, historia, momentos, quantas, jaTem, extra) {
@@ -163,43 +163,68 @@ function montarPedido(nome, historia, momentos, quantas, jaTem, extra) {
   return linhas.join('\n');
 }
 
-function chamarGroq(pedido, modelo, props) {
-  var chave = props.getProperty('GROQ_KEY');
-  if (!chave) throw new Error('A ponte está sem GROQ_KEY.');
-  var corpo = {
+// O formato da resposta: um objeto com uma lista de falas para cada momento pedido.
+function esquemaFalas(momentos) {
+  var propriedades = {};
+  momentos.forEach(function (m) { propriedades[m] = { type: 'array', items: { type: 'string' } }; });
+  return { type: 'object', properties: propriedades, required: momentos, additionalProperties: false };
+}
+
+// Grok (xAI) pela API "Responses" (https://api.x.ai/v1/responses).
+function chamarGrok(pedido, momentos, modeloPedido, esforco, props) {
+  var chave = props.getProperty('XAI_KEY');
+  if (!chave) throw new Error('A ponte está sem XAI_KEY (a chave do Grok).');
+  var modelo = MODELOS_GROK.indexOf(modeloPedido) >= 0 ? modeloPedido : MODELOS_GROK[0];
+  var entrada = [{ role: 'system', content: SISTEMA }, { role: 'user', content: pedido }];
+  var r = postarGrok({
     model: modelo,
-    messages: [{ role: 'system', content: SISTEMA }, { role: 'user', content: pedido }],
-    temperature: 1,
-    response_format: { type: 'json_object' }
-  };
-  var r = UrlFetchApp.fetch('https://api.groq.com/openai/v1/chat/completions', {
+    input: entrada,
+    reasoning: { effort: esforco },
+    text: { format: { type: 'json_schema', name: 'falas', schema: esquemaFalas(momentos) } },
+    store: false
+  }, chave);
+  // Se a xAI recusar algum campo (a API dela muda), tenta só com o básico: a instrução já pede JSON.
+  if (r.getResponseCode() === 400) r = postarGrok({ model: modelo, input: entrada }, chave);
+  var codigo = r.getResponseCode();
+  if (codigo !== 200) throw new Error(erroHttp('Grok', codigo, r.getContentText()));
+  var j = JSON.parse(r.getContentText());
+  if (j.status && j.status !== 'completed') throw new Error('A resposta do Grok veio incompleta (' + j.status + '). Tente de novo.');
+  return { texto: textoDaResposta(j), modelo: j.model || modelo };
+}
+
+function postarGrok(corpo, chave) {
+  return UrlFetchApp.fetch('https://api.x.ai/v1/responses', {
     method: 'post',
     contentType: 'application/json',
     headers: { Authorization: 'Bearer ' + chave },
     payload: JSON.stringify(corpo),
     muteHttpExceptions: true
   });
-  var codigo = r.getResponseCode();
-  if (codigo !== 200) throw new Error(erroHttp('Groq', codigo, r.getContentText()));
-  var j = JSON.parse(r.getContentText());
-  return j.choices[0].message.content || '';
+}
+
+function textoDaResposta(j) {
+  if (typeof j.output_text === 'string' && j.output_text) return j.output_text;
+  var partes = [];
+  (j.output || []).forEach(function (item) {
+    if (!item || item.type !== 'message') return;
+    (item.content || []).forEach(function (c) {
+      if (c && typeof c.text === 'string' && (c.type === 'output_text' || c.type === 'text')) partes.push(c.text);
+    });
+  });
+  if (!partes.length && j.choices && j.choices[0] && j.choices[0].message) partes.push(j.choices[0].message.content || '');
+  return partes.join('');
 }
 
 function chamarClaude(pedido, momentos, esforco, props) {
   var chave = props.getProperty('ANTHROPIC_KEY');
   if (!chave) throw new Error('A ponte está sem ANTHROPIC_KEY (a chave do Claude).');
-  var propriedades = {};
-  momentos.forEach(function (m) { propriedades[m] = { type: 'array', items: { type: 'string' } }; });
   var corpo = {
     model: MODELO_CLAUDE,
     max_tokens: 16000,
     fallbacks: 'default',
     output_config: {
-      effort: esforco === 'medium' ? 'medium' : 'low',
-      format: {
-        type: 'json_schema',
-        schema: { type: 'object', properties: propriedades, required: momentos, additionalProperties: false }
-      }
+      effort: esforco,
+      format: { type: 'json_schema', schema: esquemaFalas(momentos) }
     },
     system: SISTEMA,
     messages: [{ role: 'user', content: pedido }]
@@ -218,7 +243,7 @@ function chamarClaude(pedido, momentos, esforco, props) {
   var codigo = r.getResponseCode();
   if (codigo !== 200) throw new Error(erroHttp('Claude', codigo, r.getContentText()));
   var j = JSON.parse(r.getContentText());
-  if (j.stop_reason === 'refusal') throw new Error('O Claude não quis escrever essas falas. Tente pelo Groq ou mude a história.');
+  if (j.stop_reason === 'refusal') throw new Error('O Claude não quis escrever essas falas. Tente pelo Grok ou mude a história.');
   if (j.stop_reason === 'max_tokens') throw new Error('A resposta do Claude veio cortada. Tente de novo.');
   var texto = (j.content || []).filter(function (b) { return b.type === 'text'; })
     .map(function (b) { return b.text; }).join('');
@@ -229,11 +254,12 @@ function erroHttp(quem, codigo, corpo) {
   var msg = '';
   try {
     var j = JSON.parse(corpo);
-    msg = (j.error && (j.error.message || j.error.type)) || '';
+    msg = typeof j.error === 'string' ? j.error : ((j.error && (j.error.message || j.error.type)) || j.message || '');
   } catch (x) { msg = String(corpo || '').slice(0, 200); }
-  if (codigo === 401 || codigo === 403) return 'A chave do ' + quem + ' não foi aceita (' + codigo + ').';
+  msg = String(msg).slice(0, 300);
+  if (codigo === 402 || /credit|billing|balance|spending limit/i.test(msg)) return 'O ' + quem + ' está sem crédito: ' + msg;
+  if (codigo === 401 || codigo === 403) return 'A chave do ' + quem + ' não foi aceita (' + codigo + '). ' + msg;
   if (codigo === 429) return 'O ' + quem + ' pediu um tempo (limite de uso). Espere um minuto e tente de novo.';
-  if (codigo === 402 || /credit|billing|balance/i.test(msg)) return 'O ' + quem + ' está sem crédito: ' + msg;
   return quem + ' respondeu ' + codigo + ': ' + msg;
 }
 
