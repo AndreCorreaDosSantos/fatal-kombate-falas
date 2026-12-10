@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Fatal Kombate — Falas</title>
+  <meta name="description" content="Monta e grava as falas dos lutadores do Fatal Kombate.">
+  <meta name="theme-color" content="#160c06">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icones/icone-192.png">
+  <link rel="apple-touch-icon" href="icones/icone-192.png">
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <header class="topo">
+    <div class="rotulo">
+      <span class="rotulo-cima">FATAL KOMBATE</span>
+      <span class="rotulo-nome">FALAS</span>
+    </div>
+    <button id="bt-ajustes" class="icone" aria-label="Ajustes" title="Ajustes">⚙</button>
+  </header>
+
+  <main>
+    <section id="aviso-ponte" class="aviso" hidden>
+      <p>Falta ligar a <b>ponte</b> (o script na sua conta Google que guarda as chaves e salva no Drive).</p>
+      <button id="bt-abrir-ajustes" class="botao">Abrir ajustes</button>
+    </section>
+
+    <section class="cartao">
+      <div class="linha">
+        <select id="sel-personagem" aria-label="Personagem"></select>
+        <button id="bt-novo" class="botao secundario">+ Novo</button>
+      </div>
+
+      <label class="campo">
+        <span>Nome do personagem</span>
+        <div class="com-voz">
+          <input id="nome" type="text" autocomplete="off" placeholder="Ex.: Tata">
+          <button class="mic" data-campo="nome" aria-label="Falar o nome">🎤</button>
+        </div>
+      </label>
+      <p id="slug" class="dica"></p>
+
+      <label class="campo">
+        <span>História: quem é, o que faz, manias, bordões, bebida, time…</span>
+        <div class="com-voz">
+          <textarea id="historia" rows="5" placeholder="Toque no 🎤 e conte do jeito que você falaria no bar."></textarea>
+          <button class="mic" data-campo="historia" aria-label="Falar a história">🎤</button>
+        </div>
+      </label>
+
+      <label class="campo">
+        <span>Pedido extra para a IA (opcional)</span>
+        <input id="extra" type="text" autocomplete="off" placeholder="Ex.: mais curtas, fala do cachorro dele">
+      </label>
+
+      <div class="ia-escolha" role="radiogroup" aria-label="Qual IA">
+        <button role="radio" data-ia="groq" class="ia">Groq</button>
+        <button role="radio" data-ia="claude" class="ia">Claude</button>
+      </div>
+      <button id="bt-gerar" class="botao grande">Gerar falas</button>
+      <p id="status-gerar" class="status" aria-live="polite"></p>
+    </section>
+
+    <div id="momentos"></div>
+
+    <section class="cartao rodape">
+      <p id="pendentes" class="status"></p>
+      <div class="linha">
+        <a id="link-pasta" class="botao secundario" target="_blank" rel="noopener" hidden>Abrir pasta no Drive</a>
+        <button id="bt-apagar-personagem" class="botao perigo">Tirar personagem do app</button>
+      </div>
+      <p class="dica">Tirar do app não apaga nada do Drive.</p>
+    </section>
+  </main>
+
+  <dialog id="dlg-ajustes">
+    <form method="dialog" id="form-ajustes">
+      <h2>Ajustes</h2>
+      <label class="campo">
+        <span>Link da ponte (termina em /exec)</span>
+        <input id="aj-ponte" type="url" autocomplete="off" placeholder="https://script.google.com/macros/s/.../exec">
+      </label>
+      <label class="campo">
+        <span>Senha da ponte</span>
+        <input id="aj-senha" type="password" autocomplete="off">
+      </label>
+      <label class="campo">
+        <span>Modelo do Groq</span>
+        <select id="aj-modelo-groq">
+          <option value="openai/gpt-oss-120b">gpt-oss-120b (melhor, ~6 s)</option>
+          <option value="qwen/qwen3.8-27b">Qwen 3.8 (mais rápido)</option>
+        </select>
+      </label>
+      <label class="campo">
+        <span>Capricho do Claude (Opus 5.5, pago por uso)</span>
+        <select id="aj-esforco">
+          <option value="low">Rápido</option>
+          <option value="medium">Caprichado (mais lento e mais caro)</option>
+        </select>
+      </label>
+      <label class="campo">
+        <span>Falas por momento</span>
+        <select id="aj-quantas">
+          <option>3</option><option>4</option><option>5</option><option>6</option>
+        </select>
+      </label>
+      <label class="marcar">
+        <input id="aj-filtro" type="checkbox">
+        <span>Filtro de ruído do celular ao gravar (bom no bar barulhento)</span>
+      </label>
+      <p id="aj-status" class="status" aria-live="polite"></p>
+      <div class="linha">
+        <button id="bt-testar" type="button" class="botao secundario">Testar ponte</button>
+        <button value="salvar" class="botao">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="gravador" class="gravador" hidden>
+    <p id="gr-momento" class="gr-momento"></p>
+    <p id="gr-texto" class="gr-texto"></p>
+    <div class="gr-medidor"><div id="gr-nivel"></div></div>
+    <p id="gr-tempo" class="gr-tempo">Preparando o microfone…</p>
+    <button id="gr-parar" class="gr-parar" disabled>PARAR</button>
+    <button id="gr-cancelar" class="botao secundario">Cancelar</button>
+  </div>
+
+  <div id="aviso" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
