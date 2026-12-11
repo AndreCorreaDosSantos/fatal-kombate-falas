@@ -393,9 +393,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
   position: absolute;
   top: 6px;
   left: 6px;
-  width: 30px;
-  height: 46px;
-  padding: 3px;
+  width: 26%;
+  max-width: 56px;
+  aspect-ratio: 6 / 10;
+  padding: 4px;
   color: var(--ouro);
   background: rgba(18, 9, 4, .75);
   border: 1px solid var(--ouro-escuro);
