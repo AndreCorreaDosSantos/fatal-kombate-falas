@@ -21,7 +21,7 @@ TROCAR="${3:-}"
 [ -d "$SAIDA" ] || { echo "Não achei a pasta $SAIDA"; exit 1; }
 
 CORTE="silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.04,areverse,silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.08,afade=t=in:d=0.03,areverse,afade=t=in:d=0.01"
-MOMENTOS="inicio|acerta|apanha|arremessado|vitoria|derrota"
+MOMENTOS="inicio|acerta|especial|apanha|arremessado|vitoria|derrota"
 feitos=0
 for ARQ in "$ENTRADA"/*; do
   [ -f "$ARQ" ] || continue

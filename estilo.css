@@ -329,6 +329,90 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
 
 .rodape .linha { margin-top: 6px; }
 
+/* ------------------------------------------------------------ fotos (4 ângulos) */
+
+#fotos h2 {
+  margin: 0;
+  font-family: var(--letra-rotulo);
+  font-size: 22px;
+  color: var(--ouro);
+  letter-spacing: 1px;
+}
+
+.fotos-grade {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.foto {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: #1b1008;
+  border: 1px solid var(--borda);
+  border-radius: 10px;
+}
+
+.foto.salva { border-color: #3d6b3a; }
+
+.foto-quadro {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  background: #120904;
+  border-radius: 8px;
+}
+
+.foto-quadro img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.foto-vazia { font-size: 44px; opacity: .3; }
+.foto-vazia.pequena { padding: 6px; font-size: 12px; opacity: .7; overflow-wrap: anywhere; text-align: center; }
+
+.foto-nome {
+  margin: 0;
+  font-family: var(--letra-rotulo);
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--ouro);
+}
+
+.foto-dica, .foto-info, .foto-estado {
+  margin: 0;
+  color: var(--apagado);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.foto-botoes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.foto-botoes .botao { min-height: 44px; padding: 6px 8px; font-size: 15px; }
+
+.foto-barra {
+  height: 6px;
+  overflow: hidden;
+  background: #2a170a;
+  border-radius: 3px;
+}
+
+.foto-barra[hidden] { display: none; }
+.foto-barra > div { width: 0; height: 100%; background: var(--ouro); transition: width .2s; }
+
+.foto-estado.bom { color: var(--verde); }
+.foto-estado.erro { color: #ff8b78; }
+
 /* ------------------------------------------------------------ gravador (tela cheia) */
 
 .gravador {

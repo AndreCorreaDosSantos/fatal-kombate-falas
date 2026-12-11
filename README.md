@@ -7,11 +7,13 @@ o jogo de luta de zoeira entre amigos.
 2. A IA (**Grok**, da xAI, ou **Claude**, da Anthropic: você escolhe) sugere falas de boteco para cada momento da luta.
 3. Com o amigo do lado, você aperta **● Gravar** em cada fala; ele lê a fala na tela e fala.
 4. O áudio vai direto para o seu **Google Drive**, na pasta do personagem, com o nome do momento.
+5. Antes das falas, tire as **4 fotos** do amigo (frente, esquerda, direita e trás) para fazer o modelo 3D dele.
 
 | Momento | Quando toca no jogo | Arquivo |
 |---|---|---|
 | Início | Apresentação, quando ele entra na luta | `<nome>_inicio_<n>` |
 | Acerta | Quando acerta um golpe forte (tapão, agarrão, especial) | `<nome>_acerta_<n>` |
+| Especial | Quando solta o golpe especial (grito de guerra) | `<nome>_especial_<n>` |
 | Apanha | Quando apanha | `<nome>_apanha_<n>` |
 | Arremessado | Pego pelo pé e jogado longe | `<nome>_arremessado_<n>` |
 | Vitória | Quando ganha a luta | `<nome>_vitoria_<n>` |
@@ -19,6 +21,10 @@ o jogo de luta de zoeira entre amigos.
 
 `<nome>` é o nome do personagem sem acento, minúsculo, com `_` no lugar dos espaços ("Nenem Morcego" → `nenem_morcego`).
 `<n>` é o número da fala naquele momento (1, 2, 3…): o jogo sorteia entre elas.
+O jogo ainda não toca o `_especial` (só o `_acerta` quando o especial acerta): as falas do especial já ficam gravadas para quando tocar.
+
+As fotos vão para `<Personagem>/Fotos/` com o nome `<nome>_frente`, `<nome>_esquerda`, `<nome>_direita` e `<nome>_tras`
+(`.jpg`, ou `.heic`/`.png`/`.dng` se a câmera salvar assim), do tamanho original.
 
 ## Como funciona por dentro
 
@@ -28,7 +34,9 @@ um script do Google Apps Script que fica **na sua conta Google**:
 - guarda as chaves das IAs (nas Propriedades do script, nunca no app nem aqui no GitHub);
 - pede as falas para a IA (Grok ou Claude) e transcreve o ditado (Whisper, no Groq: outra empresa, com "q");
 - salva os áudios no seu Drive em `Fatal Kombate - Falas/<Personagem>/`, junto com um `<nome>_falas.txt`
-  que lista a história e o texto de cada áudio.
+  que lista a história e o texto de cada áudio;
+- abre no Drive um envio em partes para cada foto. Uma foto de 200 MP passa de 30 MB, grande demais para um pedido só
+  ao Apps Script: o celular manda a foto direto para o Drive ou, se o navegador não deixar, em pedaços de 4 MB pela ponte.
 
 O celular só sabe o link da ponte e a senha que você escolher.
 
@@ -54,6 +62,9 @@ O celular só sabe o link da ponte e a senha que você escolher.
 Para trocar o código da ponte depois: cole o novo, salve e vá em **Implantar → Gerenciar implantações → lápis →
 Versão: Nova versão → Implantar**. Assim o link continua o mesmo.
 
+Se a foto der erro dizendo que a **Drive API** não está ativada no projeto: no editor do Apps Script, em **Serviços (+)**,
+escolha **Drive API** e **Adicionar**, salve e faça a Nova versão de novo.
+
 ## 2. Instalar no celular (Android)
 
 1. Abra o app no **Chrome**: <https://andrecorreadossantos.github.io/fatal-kombate-falas/>
@@ -68,7 +79,7 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
 - **Nome e história:** toque no 🎤 ao lado do campo, fale e toque no ■ para terminar. O texto entra no campo
   (o microfone do teclado do celular também funciona). Conte manias, trabalho, bordões, time, bebida, apelidos.
 - **Pedido extra** (opcional): "mais curtas", "fala do cachorro dele", "ele gagueja"…
-- Escolha **Groq** ou **Claude** e toque em **Gerar falas**. Cada fala mostra de qual IA veio, para comparar.
+- Escolha **Grok** ou **Claude** e toque em **Gerar falas**. Cada fala mostra de qual IA veio, para comparar.
 - Em cada momento:
   - **↻ Trocar** troca as sugestões que você não gravou nem mexeu;
   - **+ Mais** pede mais sugestões sem tirar as que estão lá;
@@ -79,6 +90,11 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   (o áudio velho vai para a lixeira do Drive, que guarda por 30 dias), **✕** tira a fala da lista (no Drive ela fica).
 - Sem internet, o áudio fica guardado no celular e vai para o Drive quando a internet voltar
   (ou quando você tocar no aviso de "esperando para ir ao Drive").
+- **Fotos** (antes do Início): em cada ângulo, **📷 Câmera** abre a câmera do celular e **🖼 Galeria** escolhe uma foto
+  já tirada. Se a câmera que abre não estiver em 200 MP, tire no app Câmera normal e use a Galeria. O cartão mostra
+  o tamanho (ex.: 16320 × 12240, 200 MP) e o andamento do envio; tirar de novo troca a foto (a velha vai para a lixeira
+  do Drive). Deixe o app aberto enquanto envia; se fechar ou cair a internet, ele continua de onde parou. Prefira Wi-Fi.
+  Para o modelo 3D: corpo inteiro, câmera na altura do peito, mesma distância, fundo liso, boa luz e a mesma pose.
 - Ajustes (⚙): modelo do Grok, capricho da IA, quantas falas por momento e o filtro de ruído do celular
   (ligado é melhor em bar barulhento; desligado guarda a voz mais crua).
 
@@ -115,6 +131,7 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   node teste/ponte-local.mjs --grok-falso --claude-falso --groq-falso --testar   # sem internet
   node teste/ponte-local.mjs --env <.env> --grok-falso --claude-falso --testar    # ditado com o Groq de verdade
   node teste/ponte-local.mjs --env <.env> --grok-falso --claude-falso --servir    # app em http://127.0.0.1:8786
+  node teste/ponte-local.mjs --grok-falso --claude-falso --servir --direto-falha  # fotos só em pedaços pela ponte
   ```
 
   O `--env` lê as chaves de um `.env` (`API_KEY_GROQ`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`). Sem o `--grok-falso` /

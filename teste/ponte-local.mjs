@@ -6,7 +6,9 @@
 // --grok-falso / --claude-falso   respostas falsas no lugar do Grok (xAI) / Claude (gerar falas)
 // --groq-falso                    resposta falsa no lugar do Groq (ditado)
 // --env      lê chaves de verdade de um .env (XAI_API_KEY, ANTHROPIC_API_KEY, API_KEY_GROQ...): Grok e Claude GASTAM crédito
-// --servir   abre o app em http://127.0.0.1:8786 e a ponte em http://127.0.0.1:8787/exec (senha "teste123")
+// --servir   abre o app em http://127.0.0.1:8786 e a ponte em http://127.0.0.1:8787/exec (senha "teste123");
+//            o "Drive" recebe as fotos direto em http://127.0.0.1:8787/envio-drive (como o envio em partes do Google)
+// --direto-falha  com --servir: o envio direto das fotos é recusado (CORS), para testar o envio em pedaços pela ponte
 // --testar   roda a sequência de testes direto na ponte e sai (código 1 se algo falhar)
 // O "Drive" falso é uma pasta do PC (--drive); a lixeira dele fica em <pasta>/_lixeira.
 // As chaves nunca são impressas.
@@ -91,9 +93,14 @@ function idDe(caminho) {
 const iterador = (lista) => { let i = 0; return { hasNext: () => i < lista.length, next: () => lista[i++] }; };
 const descricoes = new Map();
 
+// O Drive de verdade aceita dois arquivos com o mesmo nome; aqui o segundo fica como "nome~2" no disco.
+const semCopia = (nome) => nome.replace(/~\d+$/, '');
+
 class ArquivoFalso {
   constructor(caminho) { this.caminho = caminho; }
-  getName() { return path.basename(this.caminho); }
+  getId() { return idDe(this.caminho); }
+  getName() { return semCopia(path.basename(this.caminho)); }
+  getParents() { return iterador([new PastaFalsa(path.dirname(this.caminho))]); }
   getUrl() { return 'file:///' + this.caminho.replace(/\\/g, '/'); }
   setDescription(d) { descricoes.set(this.caminho, d); return this; }
   setContent(t) { fs.writeFileSync(this.caminho, t); return this; }
@@ -117,8 +124,9 @@ class PastaFalsa {
   }
   createFolder(n) { return new PastaFalsa(path.join(this.caminho, n)); }
   getFilesByName(n) {
-    const c = path.join(this.caminho, n);
-    return iterador(fs.existsSync(c) && fs.statSync(c).isFile() ? [new ArquivoFalso(c)] : []);
+    const achados = fs.readdirSync(this.caminho).filter((x) => semCopia(x) === n)
+      .map((x) => path.join(this.caminho, x)).filter((c) => fs.statSync(c).isFile());
+    return iterador(achados.map((c) => new ArquivoFalso(c)));
   }
   createFile(a, conteudo) {
     if (a instanceof BlobFalso) {
@@ -138,7 +146,75 @@ const DriveApp = {
     if (!caminhos.has(id)) throw new Error('Pasta não existe: ' + id);
     return new PastaFalsa(caminhos.get(id));
   },
+  getFileById: (id) => {
+    const c = caminhos.get(id);
+    if (!c || !fs.existsSync(c) || !fs.statSync(c).isFile()) throw new Error('Arquivo não existe: ' + id);
+    return new ArquivoFalso(c);
+  },
 };
+
+const TOKEN = 'token-falso';
+const ScriptApp = { getOAuthToken: () => TOKEN };
+
+// ------------------------------------------------------------------ envio em partes do Drive (resumable upload), falso
+// Serve à ponte (pelo UrlFetchApp falso) e ao navegador (envio direto em /envio-drive, com --servir).
+
+let urlEnvio = 'https://www.googleapis.com/upload/drive/v3/files';
+const sessoesEnvio = new Map();
+let proximaSessao = 1;
+let urlFetchRecusaOrigin = false; // para testar: o Apps Script recusa o cabeçalho Origin
+let cortarProximaParte = false;   // para testar: o Drive guarda só metade de um pedaço
+
+function abrirSessaoFalsa(cab, corpo) {
+  if (cab.Authorization !== 'Bearer ' + TOKEN) return { codigo: 401, corpo: JSON.stringify({ error: { message: 'Invalid Credentials' } }) };
+  const meta = JSON.parse(corpo);
+  const total = Number(cab['X-Upload-Content-Length']);
+  if (!meta.name || !meta.parents || !caminhos.has(meta.parents[0]) || !(total > 0)) return { codigo: 400, corpo: JSON.stringify({ error: { message: 'Bad Request' } }) };
+  const id = 'sessao' + proximaSessao++;
+  sessoesEnvio.set(id, { nome: meta.name, pai: meta.parents[0], tipo: meta.mimeType, total, partes: [], recebido: 0, origem: cab.Origin || '' });
+  return { codigo: 200, corpo: '', cab: { Location: `${urlEnvio}?uploadType=resumable&upload_id=${id}` } };
+}
+
+function parteFalsa(idSessao, faixa, bytes) {
+  const s = sessoesEnvio.get(idSessao);
+  if (!s) return { codigo: 404, corpo: 'Not Found' };
+  if (s.pronto) return { codigo: 200, corpo: JSON.stringify(s.pronto) };
+  const continua = () => (s.recebido ? { codigo: 308, corpo: '', cab: { Range: `bytes=0-${s.recebido - 1}` } } : { codigo: 308, corpo: '' });
+  let inicio = 0;
+  if (faixa) {
+    if (/^bytes \*\/\d+$/.test(faixa)) return continua(); // só perguntou quanto chegou
+    const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(faixa);
+    if (!m || Number(m[3]) !== s.total || Number(m[2]) - Number(m[1]) + 1 !== bytes.length) return { codigo: 400, corpo: 'Content-Range errado' };
+    inicio = Number(m[1]);
+  } else if (bytes.length !== s.total) return { codigo: 400, corpo: 'Sem Content-Range e tamanho errado' };
+  if (inicio !== s.recebido) return { codigo: 400, corpo: `Começou em ${inicio}, o Drive tem ${s.recebido}` };
+  let aceitos = bytes;
+  if (cortarProximaParte) { cortarProximaParte = false; aceitos = bytes.subarray(0, Math.floor(bytes.length / 2)); }
+  s.partes.push(Buffer.from(aceitos));
+  s.recebido += aceitos.length;
+  if (s.recebido < s.total) return continua();
+  const pasta = caminhos.get(s.pai);
+  let destino = path.join(pasta, s.nome);
+  for (let n = 2; fs.existsSync(destino); n++) destino = path.join(pasta, `${s.nome}~${n}`);
+  fs.writeFileSync(destino, Buffer.concat(s.partes));
+  s.pronto = { kind: 'drive#file', id: idDe(destino), name: s.nome, mimeType: s.tipo };
+  return { codigo: 200, corpo: JSON.stringify(s.pronto) };
+}
+
+function respostaDoEnvio(r) {
+  const cab = r.cab || {};
+  return { getResponseCode: () => r.codigo, getContentText: () => r.corpo, getAllHeaders: () => cab, getHeaders: () => cab };
+}
+
+function envioPeloUrlFetch(url, o) {
+  const cab = Object.assign({}, o.headers || {});
+  if (cab.Origin && urlFetchRecusaOrigin) throw new Error('Attribute provided with invalid value: Header:Origin');
+  pedidosFeitos.push({ url, envio: true, metodo: (o.method || 'get').toLowerCase(), cabecalhos: cab });
+  if ((o.method || '').toLowerCase() === 'post') return respostaDoEnvio(abrirSessaoFalsa(cab, o.payload));
+  const id = new URL(url).searchParams.get('upload_id');
+  const bytes = o.payload ? Buffer.from(o.payload) : Buffer.alloc(0);
+  return respostaDoEnvio(parteFalsa(id, cab['Content-Range'], bytes));
+}
 
 const pedidosFeitos = [];
 const FILHO = `
@@ -163,6 +239,7 @@ function respostaFalsa(codigo, obj) {
 
 const UrlFetchApp = {
   fetch(url, o) {
+    if (url.startsWith(urlEnvio + '?')) return envioPeloUrlFetch(url, o);
     const cabecalhos = Object.assign({}, o.headers || {});
     if (o.contentType) cabecalhos['Content-Type'] = o.contentType;
     const pedido = { url, metodo: (o.method || 'get').toUpperCase(), cabecalhos };
@@ -185,7 +262,7 @@ const UrlFetchApp = {
       const corpo = JSON.parse(pedido.corpo);
       if (grokRecusaFormato && corpo.text) return respostaFalsa(400, { code: 'Client specified an invalid argument', error: 'Argument not supported: text.format' });
       const falas = {};
-      for (const m of ['inicio', 'acerta', 'apanha', 'arremessado', 'vitoria', 'derrota']) {
+      for (const m of ['inicio', 'acerta', 'especial', 'apanha', 'arremessado', 'vitoria', 'derrota']) {
         if (corpo.input[1].content.includes(m)) falas[m] = [`"Fala falsa do Grok para ${m}"`, `Outra de ${m}, porra`, `Outra de ${m}, porra`, `- Mais uma de ${m}`];
       }
       // Como a API Responses: o texto vem dentro de output[].content[] (sem output_text pronto).
@@ -204,7 +281,7 @@ const UrlFetchApp = {
 };
 
 const contexto = vm.createContext({
-  PropertiesService, Utilities, DriveApp, UrlFetchApp,
+  PropertiesService, Utilities, DriveApp, UrlFetchApp, ScriptApp,
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
   ContentService: {
     createTextOutput: (s) => ({ conteudo: s, setMimeType() { return this; } }),
@@ -235,17 +312,18 @@ async function testar(audioDitado) {
   r = chamar({ acao: 'testar', senha: SENHA });
   ok(r.ok && fs.existsSync(path.join(DRIVE, 'Fatal Kombate - Falas')), 'testar cria a pasta raiz', JSON.stringify({ grok: r.grok, claude: r.claude, ditado: r.ditado }));
   ok(r.grok === propriedades.has('XAI_KEY') && r.claude === propriedades.has('ANTHROPIC_KEY') && r.ditado === propriedades.has('GROQ_KEY'), 'testar diz quais chaves a ponte tem');
+  ok(r.versao === 3, 'ponte na versão 3 (fotos e especial)');
   r = chamar({ acao: 'xyz', senha: SENHA });
   ok(!r.ok, 'ação desconhecida dá erro');
   r = chamar({ acao: 'gerar', senha: SENHA, nome: 'Tata', historia: '' });
   ok(!r.ok && /história/.test(r.erro), 'gerar sem história dá erro');
 
   const historia = 'O Tata é mecânico, vive sujo de graxa, torce pro Vasco e sofre, bebe Brahma e pinga de alambique no bar do Martins, fala "é nóis" toda hora e jura que já foi pegador.';
-  const todos = ['inicio', 'acerta', 'apanha', 'arremessado', 'vitoria', 'derrota'];
+  const todos = ['inicio', 'acerta', 'especial', 'apanha', 'arremessado', 'vitoria', 'derrota'];
   if (propriedades.has('XAI_KEY')) {
     const t0 = Date.now();
     r = chamar({ acao: 'gerar', senha: SENHA, ia: 'grok', nome: 'Tata', historia, quantas: 4 });
-    ok(r.ok && r.ia === 'grok' && todos.every((m) => Array.isArray(r.falas[m]) && r.falas[m].length >= 3), 'gerar pelo Grok traz os 6 momentos', `${((Date.now() - t0) / 1000).toFixed(1)} s ${r.modelo || ''} ${r.erro || ''}`);
+    ok(r.ok && r.ia === 'grok' && todos.every((m) => Array.isArray(r.falas[m]) && r.falas[m].length >= 3), 'gerar pelo Grok traz os 7 momentos (com o especial)', `${((Date.now() - t0) / 1000).toFixed(1)} s ${r.modelo || ''} ${r.erro || ''}`);
     if (r.ok) for (const m of todos) console.log(`        ${m}: ${r.falas[m].join(' | ')}`);
     if (grokFalso && r.ok) ok(r.falas.acerta[0] === 'Fala falsa do Grok para acerta' && r.falas.acerta.length === 3, 'limpa aspas, travessão e repetidas');
     let p = pedidosFeitos[pedidosFeitos.length - 1];
@@ -302,6 +380,70 @@ async function testar(audioDitado) {
   ok(!r.ok, 'arquivo de outro personagem é recusado');
   r = chamar(Object.assign({}, base, { slug: 'Tata X', arquivo: 'tata_acerta_1.webm', audio }));
   ok(!r.ok, 'slug inválido é recusado');
+  r = chamar(Object.assign({}, base, { arquivo: 'tata_especial_1.webm', momento: 'especial', audio }));
+  ok(r.ok && fs.existsSync(path.join(pasta, 'tata_especial_1.webm')), 'salvar a fala do especial');
+
+  // ---------------------------------------------------------------- fotos
+  const fotoBase = { senha: SENHA, personagem: 'Tata', slug: 'tata', angulo: 'frente', arquivo: 'tata_frente.jpg', mime: 'image/jpeg' };
+  const foto = Buffer.alloc(10 * 1024 + 7);
+  for (let i = 0; i < foto.length; i++) foto[i] = (i * 31 + 7) % 251;
+  const pastaFotos = path.join(pasta, 'Fotos');
+  const naLixeira = () => (fs.existsSync(path.join(DRIVE, '_lixeira')) ? fs.readdirSync(path.join(DRIVE, '_lixeira')).length : 0);
+
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoIniciar', angulo: 'cima', arquivo: 'tata_cima.jpg', tamanho: foto.length }));
+  ok(!r.ok && /Ângulo/.test(r.erro), 'foto: ângulo inválido é recusado');
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoIniciar', arquivo: 'tata_frente.exe', tamanho: foto.length }));
+  ok(!r.ok, 'foto: extensão estranha é recusada');
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoIniciar', arquivo: 'outro_frente.jpg', tamanho: foto.length }));
+  ok(!r.ok, 'foto: arquivo de outro personagem é recusado');
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoIniciar', tamanho: 301 * 1024 * 1024 }));
+  ok(!r.ok && /grande demais/.test(r.erro), 'foto: mais de 300 MB é recusada');
+
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoIniciar', tamanho: foto.length, origem: 'https://andrecorreadossantos.github.io' }));
+  let pedido = pedidosFeitos[pedidosFeitos.length - 1];
+  ok(r.ok && r.sessao.startsWith(urlEnvio + '?') && fs.existsSync(pastaFotos)
+    && pedido.cabecalhos.Origin === 'https://andrecorreadossantos.github.io' && pedido.cabecalhos.Authorization === 'Bearer ' + TOKEN
+    && pedido.cabecalhos['X-Upload-Content-Length'] === String(foto.length), 'foto: abre o envio em partes no Drive (pasta Fotos, com a origem do app)', r.erro || '');
+  const sessao1 = r.sessao;
+  r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: sessao1, tamanho: foto.length });
+  ok(r.ok && r.completo === false && r.recebido === 0, 'foto: pergunta quanto chegou (nada ainda)');
+  r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: sessao1, tamanho: foto.length, inicio: 0, dados: foto.subarray(0, 4096).toString('base64') });
+  pedido = pedidosFeitos[pedidosFeitos.length - 1];
+  ok(r.ok && !r.completo && r.recebido === 4096 && pedido.cabecalhos['Content-Range'] === `bytes 0-4095/${foto.length}`, 'foto: primeiro pedaço', r.erro || JSON.stringify(r));
+  cortarProximaParte = true;
+  r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: sessao1, tamanho: foto.length, inicio: 4096, dados: foto.subarray(4096, 8192).toString('base64') });
+  ok(r.ok && !r.completo && r.recebido === 4096 + 2048, 'foto: o Drive guardou só metade do pedaço e a ponte diz onde continuar', JSON.stringify(r));
+  r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: sessao1, tamanho: foto.length, inicio: r.recebido, dados: foto.subarray(r.recebido).toString('base64') });
+  ok(r.ok && r.completo && r.id, 'foto: último pedaço termina o envio', r.erro || '');
+  const id1 = r.id;
+  r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: sessao1, tamanho: foto.length });
+  ok(r.ok && r.completo && r.id === id1, 'foto: perguntar de novo depois de pronto devolve o mesmo arquivo');
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoPronta', id: id1 }));
+  ok(r.ok && fs.readFileSync(path.join(pastaFotos, 'tata_frente.jpg')).equals(foto) && r.pasta && r.url, 'foto: fotoPronta confere e a foto está inteira no Drive', r.erro || '');
+
+  const lixoAntes = naLixeira();
+  urlFetchRecusaOrigin = true;
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoIniciar', tamanho: 5, origem: 'https://andrecorreadossantos.github.io' }));
+  urlFetchRecusaOrigin = false;
+  ok(r.ok && !pedidosFeitos[pedidosFeitos.length - 1].cabecalhos.Origin, 'foto: se o Apps Script recusar o Origin, abre o envio sem ele', r.erro || '');
+  r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: r.sessao, tamanho: 5, inicio: 0, dados: Buffer.from('nova!').toString('base64') });
+  const id2 = r.id;
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoPronta', id: id2 }));
+  const fotosNoDrive = fs.readdirSync(pastaFotos);
+  ok(r.ok && fotosNoDrive.length === 1 && fs.readFileSync(path.join(pastaFotos, fotosNoDrive[0]), 'utf8') === 'nova!' && naLixeira() === lixoAntes + 1,
+    'foto: tirar de novo troca a foto (a velha vai para a lixeira)', r.erro || fotosNoDrive.join());
+
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoPronta', angulo: 'tras', arquivo: 'tata_tras.jpg', id: id2 }));
+  ok(!r.ok, 'foto: fotoPronta recusa nome que não bate');
+  const idAudio = idDe(path.join(pasta, 'tata_inicio_1.webm'));
+  r = chamar(Object.assign({}, fotoBase, { acao: 'fotoPronta', arquivo: 'tata_frente.jpg', id: idAudio }));
+  ok(!r.ok, 'foto: fotoPronta recusa arquivo fora da pasta Fotos');
+  r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: 'https://exemplo.com/upload?upload_id=x', tamanho: 5 });
+  ok(!r.ok, 'foto: link de envio que não é do Drive é recusado');
+  r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: urlEnvio + '?uploadType=resumable&upload_id=sumiu', tamanho: 5 });
+  ok(r.ok && r.expirou, 'foto: envio que expirou no Drive avisa');
+  r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: sessao1, tamanho: foto.length, inicio: foto.length - 2, dados: foto.subarray(0, 4).toString('base64') });
+  ok(!r.ok, 'foto: pedaço que passa do tamanho é recusado');
 
   if (audioDitado || groqFalso) {
     const b64 = audioDitado ? fs.readFileSync(audioDitado).toString('base64') : Buffer.from('ditado falso').toString('base64');
@@ -328,7 +470,33 @@ function servir() {
     fs.createReadStream(arq).pipe(res);
   }).listen(8786, '127.0.0.1');
 
+  // A ponte abre as sessões de envio aqui mesmo, para o navegador poder mandar a foto direto.
+  urlEnvio = 'http://127.0.0.1:8787/envio-drive';
+  contexto.URL_ENVIO_DRIVE = urlEnvio;
+  const diretoFalha = tem('--direto-falha');
+
   http.createServer((req, res) => {
+    if (req.url.startsWith('/envio-drive')) {
+      // Como o envio em partes do Google: aceita o navegador de outro site (CORS) com a origem que abriu a sessão.
+      const id = new URL(req.url, 'http://x').searchParams.get('upload_id');
+      const s = sessoesEnvio.get(id);
+      if (diretoFalha || !s || (s.origem && req.headers.origin !== s.origem)) { res.writeHead(404).end('Not Found'); return; }
+      const cors = {
+        'Access-Control-Allow-Origin': req.headers.origin || '*',
+        'Access-Control-Allow-Methods': 'PUT',
+        'Access-Control-Allow-Headers': 'content-type, content-range',
+        'Access-Control-Expose-Headers': 'Range',
+      };
+      if (req.method === 'OPTIONS') { res.writeHead(204, cors).end(); return; }
+      const pedacos = [];
+      req.on('data', (c) => pedacos.push(c));
+      req.on('end', () => {
+        const r = parteFalsa(id, req.headers['content-range'], Buffer.concat(pedacos));
+        console.log(new Date().toLocaleTimeString('pt-BR'), 'drive: envio direto', id, '->', r.codigo);
+        res.writeHead(r.codigo, Object.assign({}, cors, r.cab || {})).end(r.corpo);
+      });
+      return;
+    }
     // Como o Apps Script: não responde à consulta prévia (OPTIONS) e libera a leitura da resposta para qualquer site.
     if (req.method === 'OPTIONS') { res.writeHead(405).end(); return; }
     if (!req.url.startsWith('/exec')) { res.writeHead(404).end(); return; }

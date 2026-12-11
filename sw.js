@@ -1,5 +1,5 @@
 // Guarda o app no celular para abrir mesmo sem internet. Sempre tenta a versão nova primeiro.
-const CACHE = 'fk-falas-v2';
+const CACHE = 'fk-falas-v3';
 const ARQUIVOS = [
   './', './index.html', './estilo.css', './app.js', './manifest.webmanifest',
   './icones/icone-192.png', './icones/icone-512.png', './icones/icone-mascara-512.png',

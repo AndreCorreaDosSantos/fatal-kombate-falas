@@ -5,7 +5,8 @@
  *   - guarda as chaves das IAs (nas Propriedades do script, nunca no app nem no GitHub);
  *   - pede as falas para a IA (Grok, da xAI, ou Claude, da Anthropic);
  *   - transcreve o ditado (Whisper, no Groq: outra empresa, com "q");
- *   - salva os áudios no seu Google Drive, em "Fatal Kombate - Falas/<Personagem>/".
+ *   - salva os áudios no seu Google Drive, em "Fatal Kombate - Falas/<Personagem>/";
+ *   - recebe as fotos do lutador (frente, esquerda, direita e trás) em "<Personagem>/Fotos/".
  *
  * Propriedades do script (Configurações do projeto > Propriedades do script):
  *   SENHA          a senha que você digita no app (obrigatória)
@@ -19,9 +20,13 @@
  * (assim o link continua o mesmo).
  */
 
-var VERSAO = 2;
+var VERSAO = 3;
 var PASTA_RAIZ_NOME = 'Fatal Kombate - Falas';
-var MOMENTOS = ['inicio', 'acerta', 'apanha', 'arremessado', 'vitoria', 'derrota'];
+var PASTA_FOTOS_NOME = 'Fotos';
+var MOMENTOS = ['inicio', 'acerta', 'especial', 'apanha', 'arremessado', 'vitoria', 'derrota'];
+var ANGULOS = ['frente', 'esquerda', 'direita', 'tras'];
+var URL_ENVIO_DRIVE = 'https://www.googleapis.com/upload/drive/v3/files';
+var FOTO_MAX_MB = 300;
 var MODELOS_GROK = ['grok-4.7', 'grok-4.3'];
 var MODELO_CLAUDE = 'claude-opus-5-5';
 var MODELO_WHISPER = 'whisper-large-v3-turbo';
@@ -45,6 +50,8 @@ var SISTEMA = [
   'Momentos:',
   '- inicio: apresentação, quando ele entra na luta. Se apresenta e provoca o adversário. Até 15 palavras (uns 5 segundos).',
   '- acerta: quando ele acerta um golpe forte. Curtíssima: até 6 palavras.',
+  '- especial: quando ele solta o golpe especial, o mais forte dele. Grito de guerra, como quem grita o nome do golpe',
+  '  (invente um nome de boteco ligado à história se ela não tiver um). Até 6 palavras (uns 2 segundos).',
   '- apanha: quando ele apanha. Grito ou xingamento de dor: até 4 palavras.',
   '- arremessado: quando é pego pelo pé e jogado longe. Até 8 palavras.',
   '- vitoria: quando ganha a luta. Tira onda do perdedor. Até 15 palavras.',
@@ -80,6 +87,9 @@ function doPost(e) {
       case 'gerar': return saida(gerar(req, props));
       case 'transcrever': return saida(transcrever(req, props));
       case 'salvar': return saida(salvar(req, props));
+      case 'fotoIniciar': return saida(fotoIniciar(req, props));
+      case 'fotoParte': return saida(fotoParte(req));
+      case 'fotoPronta': return saida(fotoPronta(req, props));
       default: return saida({ ok: false, erro: 'Ação desconhecida: ' + req.acao });
     }
   } catch (x) {
@@ -378,6 +388,20 @@ function pastaDoPersonagem(props, slug, nome) {
   return pasta;
 }
 
+// A pasta do personagem e a subpasta "Fotos" dele (com trava, para dois pedidos juntos não criarem duas).
+function pastasDoPersonagem(props, slug, nome) {
+  var trava = LockService.getScriptLock();
+  trava.waitLock(30000);
+  try {
+    var pasta = pastaDoPersonagem(props, slug, nome);
+    var achadas = pasta.getFoldersByName(PASTA_FOTOS_NOME);
+    var fotos = achadas.hasNext() ? achadas.next() : pasta.createFolder(PASTA_FOTOS_NOME);
+    return { pasta: pasta, fotos: fotos };
+  } finally {
+    trava.releaseLock();
+  }
+}
+
 function escreverResumo(pasta, slug, texto) {
   var nome = slug + '_falas.txt';
   var achados = pasta.getFilesByName(nome);
@@ -386,4 +410,159 @@ function escreverResumo(pasta, slug, texto) {
   } else {
     pasta.createFile(nome, texto, MimeType.PLAIN_TEXT);
   }
+}
+
+
+// ---------------------------------------------------------------- fotos (frente, esquerda, direita e trás)
+//
+// Uma foto de 200 MP passa fácil de 30 MB: grande demais para um pedido só ao Apps Script (e o base64
+// ainda aumenta um terço). Então a ponte abre no Drive um "envio em partes" (resumable upload) para o
+// arquivo, e o celular manda a foto:
+//   1. direto para o link dessa sessão (o link só serve para esse arquivo e vale uma semana), ou,
+//      se o navegador não deixar,
+//   2. em pedaços de 4 MB pela própria ponte (fotoParte).
+// No fim, fotoPronta confere o arquivo e põe na lixeira a foto velha do mesmo ângulo.
+
+function nomeDaFoto(req) {
+  var slug = String(req.slug || '');
+  var angulo = String(req.angulo || '');
+  var arquivo = String(req.arquivo || '');
+  if (!/^[a-z0-9_]+$/.test(slug)) throw new Error('Nome de arquivo do personagem inválido: ' + slug);
+  if (ANGULOS.indexOf(angulo) < 0) throw new Error('Ângulo inválido: ' + angulo);
+  if (!new RegExp('^' + slug + '_' + angulo + '\\.(jpg|png|webp|heic|heif|dng)$').test(arquivo)) {
+    throw new Error('Nome de arquivo inválido: ' + arquivo);
+  }
+  return { slug: slug, angulo: angulo, arquivo: arquivo, personagem: String(req.personagem || slug).trim() };
+}
+
+function tipoDaFoto(mime) {
+  mime = String(mime || '');
+  return /^image\/[a-z0-9.+-]+$/i.test(mime) ? mime : 'image/jpeg';
+}
+
+function sessaoValida(url) {
+  url = String(url || '');
+  return url.indexOf(URL_ENVIO_DRIVE + '?') === 0 && /[?&]upload_id=[^&]+/.test(url);
+}
+
+function cabecalho(r, nome) {
+  var cab = (r.getAllHeaders ? r.getAllHeaders() : r.getHeaders()) || {};
+  for (var k in cab) {
+    if (String(k).toLowerCase() === nome) return String(Array.isArray(cab[k]) ? cab[k][0] : cab[k]);
+  }
+  return '';
+}
+
+function erroDrive(codigo, corpo) {
+  var msg = '';
+  try {
+    var j = JSON.parse(corpo);
+    msg = (j.error && (j.error.message || j.error.status)) || '';
+  } catch (x) { msg = String(corpo || '').slice(0, 200); }
+  return 'O Drive respondeu ' + codigo + ': ' + String(msg).slice(0, 300);
+}
+
+function fotoIniciar(req, props) {
+  var n = nomeDaFoto(req);
+  var tamanho = parseInt(req.tamanho, 10);
+  if (!(tamanho > 0)) throw new Error('A foto veio vazia.');
+  if (tamanho > FOTO_MAX_MB * 1024 * 1024) {
+    throw new Error('Foto grande demais (' + Math.round(tamanho / 1048576) + ' MB; o máximo é ' + FOTO_MAX_MB + ' MB).');
+  }
+  var mime = tipoDaFoto(req.mime);
+  var pastas = pastasDoPersonagem(props, n.slug, n.personagem);
+  var cab = {
+    Authorization: 'Bearer ' + ScriptApp.getOAuthToken(),
+    'X-Upload-Content-Type': mime,
+    'X-Upload-Content-Length': String(tamanho)
+  };
+  // Com a origem do app no pedido, o Drive deixa o celular mandar a foto direto para a sessão (CORS).
+  var origem = String(req.origem || '');
+  if (/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origem)) cab.Origin = origem;
+  var meta = {
+    name: n.arquivo,
+    parents: [pastas.fotos.getId()],
+    mimeType: mime,
+    description: n.personagem + ' - foto de ' + n.angulo + ' (para o modelo 3D)'
+  };
+  var r;
+  try {
+    r = abrirSessaoNoDrive(cab, meta);
+  } catch (x) {
+    if (!cab.Origin) throw x;
+    delete cab.Origin; // se o Apps Script recusar o cabeçalho, a foto vai em pedaços pela ponte
+    r = abrirSessaoNoDrive(cab, meta);
+  }
+  var codigo = r.getResponseCode();
+  if (codigo !== 200) throw new Error(erroDrive(codigo, r.getContentText()));
+  var sessao = cabecalho(r, 'location');
+  if (!sessaoValida(sessao)) throw new Error('O Drive não abriu o envio da foto. Tente de novo.');
+  return { ok: true, sessao: sessao, pasta: pastas.pasta.getUrl() };
+}
+
+function abrirSessaoNoDrive(cab, meta) {
+  return UrlFetchApp.fetch(URL_ENVIO_DRIVE + '?uploadType=resumable&supportsAllDrives=true', {
+    method: 'post',
+    contentType: 'application/json; charset=UTF-8',
+    headers: cab,
+    payload: JSON.stringify(meta),
+    muteHttpExceptions: true
+  });
+}
+
+// Sem "dados": só pergunta ao Drive quanto da foto já chegou. Com "dados" (base64): manda um pedaço.
+function fotoParte(req) {
+  var sessao = String(req.sessao || '');
+  if (!sessaoValida(sessao)) throw new Error('Envio de foto inválido.');
+  var tamanho = parseInt(req.tamanho, 10);
+  if (!(tamanho > 0)) throw new Error('Tamanho da foto inválido.');
+  var o = {
+    method: 'put',
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true,
+    followRedirects: false
+  };
+  if (req.dados) {
+    var bytes = Utilities.base64Decode(String(req.dados));
+    var inicio = parseInt(req.inicio, 10);
+    if (!(inicio >= 0) || !bytes.length || inicio + bytes.length > tamanho) throw new Error('Pedaço da foto fora do lugar.');
+    o.headers['Content-Range'] = 'bytes ' + inicio + '-' + (inicio + bytes.length - 1) + '/' + tamanho;
+    o.contentType = tipoDaFoto(req.mime);
+    o.payload = bytes;
+  } else {
+    o.headers['Content-Range'] = 'bytes */' + tamanho;
+  }
+  var r = UrlFetchApp.fetch(sessao, o);
+  var codigo = r.getResponseCode();
+  if (codigo === 200 || codigo === 201) {
+    var j = {};
+    try { j = JSON.parse(r.getContentText()); } catch (x) { /* fica sem id */ }
+    if (!j.id) throw new Error('O Drive terminou o envio mas não disse qual é o arquivo.');
+    return { ok: true, completo: true, recebido: tamanho, id: j.id };
+  }
+  if (codigo === 308) { // "continue": o Drive diz até que byte já guardou (Range: bytes=0-N)
+    var m = /-(\d+)\s*$/.exec(cabecalho(r, 'range'));
+    return { ok: true, completo: false, recebido: m ? parseInt(m[1], 10) + 1 : 0 };
+  }
+  if (codigo === 404 || codigo === 410) return { ok: true, expirou: true };
+  throw new Error(erroDrive(codigo, r.getContentText()));
+}
+
+function fotoPronta(req, props) {
+  var n = nomeDaFoto(req);
+  var id = String(req.id || '');
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('Arquivo da foto inválido.');
+  var pastas = pastasDoPersonagem(props, n.slug, n.personagem);
+  var f = DriveApp.getFileById(id);
+  var dentro = false;
+  var pais = f.getParents();
+  while (pais.hasNext()) if (pais.next().getId() === pastas.fotos.getId()) dentro = true;
+  if (!dentro || f.getName() !== n.arquivo) throw new Error('A foto no Drive não é a que o app mandou.');
+  // Tirou a foto do mesmo ângulo de novo: a velha vai para a lixeira do Drive (dá para recuperar por 30 dias).
+  var iguais = pastas.fotos.getFilesByName(n.arquivo);
+  while (iguais.hasNext()) {
+    var v = iguais.next();
+    if (v.getId() !== id) v.setTrashed(true);
+  }
+  return { ok: true, arquivo: f.getName(), url: f.getUrl(), pasta: pastas.pasta.getUrl(), fotos: pastas.fotos.getUrl() };
 }

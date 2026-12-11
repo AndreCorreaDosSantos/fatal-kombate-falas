@@ -6,11 +6,21 @@
 const MOMENTOS = [
   { id: 'inicio', nome: 'Início', quando: 'Apresentação, quando ele entra na luta', dica: 'até uns 5 s' },
   { id: 'acerta', nome: 'Acerta', quando: 'Quando acerta um golpe forte (tapão, agarrão, especial)', dica: 'curtinha, 1–2 s' },
+  { id: 'especial', nome: 'Especial', quando: 'Quando solta o golpe especial (grito de guerra, o nome do golpe)', dica: 'até uns 2 s' },
   { id: 'apanha', nome: 'Apanha', quando: 'Quando apanha', dica: 'grito ou xingamento curto' },
   { id: 'arremessado', nome: 'Arremessado', quando: 'Pego pelo pé e jogado longe', dica: 'até uns 3 s' },
   { id: 'vitoria', nome: 'Vitória', quando: 'Quando ganha a luta', dica: 'até uns 5 s' },
   { id: 'derrota', nome: 'Derrota', quando: 'Quando perde a luta', dica: 'até uns 5 s' },
 ];
+// Fotos do lutador para o modelo 3D (Tripo/Meshy fazem o boneco com frente, esquerda, trás e direita).
+const ANGULOS = [
+  { id: 'frente', nome: 'Frente', dica: 'De frente para a câmera, braços um pouco abertos' },
+  { id: 'esquerda', nome: 'Esquerda', dica: 'De lado, com o ombro ESQUERDO dele virado para a câmera' },
+  { id: 'direita', nome: 'Direita', dica: 'De lado, com o ombro DIREITO dele virado para a câmera' },
+  { id: 'tras', nome: 'Trás', dica: 'De costas para a câmera' },
+];
+const PEDACO_FOTO = 4 * 1024 * 1024; // pedaço que vai pela ponte quando o envio direto ao Drive não dá
+const VERSAO_PONTE = 3; // a ponte que tem as fotos e as falas do especial
 const CHAVE = 'fk-falas-v1';
 const PASTA_RAIZ = 'Fatal Kombate - Falas';
 const ESPERA = ['Chamando o garçom…', 'Servindo a 1ª dose…', 'Enchendo o copinho…', 'Pedindo a saideira…', 'VIRA! VIRA! VIRA!'];
@@ -35,6 +45,7 @@ function carregar() {
   if (e.ajustes.ia !== 'claude') e.ajustes.ia = 'grok'; // a primeira versão usava o Groq para gerar
   delete e.ajustes.modeloGroq;
   e.personagens = e.personagens || {};
+  for (const p of Object.values(e.personagens)) p.fotos = p.fotos || {};
   if (!e.atual || !e.personagens[e.atual]) {
     const ids = Object.keys(e.personagens);
     e.atual = ids.length ? ids[0] : novoPersonagem(e).id;
@@ -54,14 +65,17 @@ function novoId() {
 }
 
 function novoPersonagem(e) {
-  const p = { id: novoId(), nome: '', slug: '', historia: '', extra: '', falas: {}, contador: {}, pasta: '' };
+  const p = { id: novoId(), nome: '', slug: '', historia: '', extra: '', falas: {}, contador: {}, fotos: {}, pasta: '' };
   e.personagens[p.id] = p;
   e.atual = p.id;
   return p;
 }
 
 const atual = () => estado.personagens[estado.atual];
-const temGravacao = (p) => MOMENTOS.some((m) => (p.falas[m.id] || []).some((f) => f.n));
+// Já tem áudio gravado ou foto: o nome dos arquivos (slug) não muda mais.
+const temGravacao = (p) => MOMENTOS.some((m) => (p.falas[m.id] || []).some((f) => f.n))
+  || Object.values(p.fotos || {}).some((f) => f.arquivo);
+const chaveFoto = (pid, angulo) => `foto:${pid}:${angulo}`;
 
 function paraSlug(nome) {
   return nome.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -137,9 +151,14 @@ async function ponte(acao, dados, ajustes) {
   try { j = JSON.parse(texto); } catch (x) {
     throw new Error('A ponte respondeu algo estranho (' + r.status + '). Confira o link e a implantação.');
   }
-  if (!j.ok) throw new Error(j.erro || 'Erro na ponte.');
+  if (!j.ok) {
+    if (/^Ação desconhecida/.test(j.erro || '')) throw new Error(PONTE_VELHA);
+    throw new Error(j.erro || 'Erro na ponte.');
+  }
   return j;
 }
+
+const PONTE_VELHA = 'A ponte está desatualizada: cole o código novo dela no Apps Script e faça "Nova versão" na implantação.';
 
 // ------------------------------------------------------------------ microfone
 
@@ -255,6 +274,7 @@ function desenharTudo() {
   desenharPersonagens();
   desenharCampos();
   desenharIA();
+  desenharFotos();
   desenharMomentos();
   desenharRodape();
   $('aviso-ponte').hidden = !!estado.ajustes.ponte;
@@ -282,7 +302,7 @@ function desenharSlug() {
   const p = atual();
   $('slug').textContent = p.slug
     ? `Arquivos: ${p.slug}_<momento>_1.webm… · Drive: ${PASTA_RAIZ}/${p.nome || p.slug}` +
-      (temGravacao(p) ? ' (nome dos arquivos fixo: já tem áudio gravado)' : '')
+      (temGravacao(p) ? ' (nome dos arquivos fixo: já tem áudio ou foto)' : '')
     : 'Ponha o nome para ver como os arquivos vão se chamar.';
 }
 
@@ -355,19 +375,160 @@ function redesenharFala(f) {
   if (div) acertarFala(div, f);
 }
 
+// ------------------------------------------------------------------ fotos (4 ângulos)
+
+const urlsFotos = new Map(); // chave da foto -> URL do blob mostrado na tela
+
+function mb(bytes) {
+  return (bytes / 1048576).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' MB';
+}
+
+function desenharFotos() {
+  const p = atual();
+  const grade = $('fotos-grade');
+  grade.replaceChildren();
+  for (const a of ANGULOS) {
+    const div = el('div', { class: 'foto', 'data-a': a.id },
+      el('div', { class: 'foto-quadro', 'data-acao': 'abrir' }, el('span', { class: 'foto-vazia' }, '🧍')),
+      el('p', { class: 'foto-nome' }, a.nome),
+      el('p', { class: 'foto-dica' }, a.dica),
+      el('div', { class: 'foto-botoes' },
+        el('button', { class: 'botao', 'data-acao': 'camera' }, '📷 Câmera'),
+        el('button', { class: 'botao secundario', 'data-acao': 'galeria' }, '🖼 Galeria')),
+      el('div', { class: 'foto-barra', hidden: true }, el('div')),
+      el('p', { class: 'foto-info' }),
+      el('p', { class: 'foto-estado' }));
+    grade.append(div);
+    acertarFoto(div, p.fotos[a.id]);
+    mostrarFoto(div, p, a.id);
+  }
+}
+
+// Mostra a foto guardada no celular. A tela decodifica a foto do tamanho do quadrinho, então 200 MP não pesa.
+async function mostrarFoto(div, p, angulo) {
+  const foto = p.fotos[angulo];
+  const quadro = div.querySelector('.foto-quadro');
+  const chave = chaveFoto(p.id, angulo);
+  if (!foto || !foto.arquivo) return;
+  let dados = null;
+  try { dados = await lerAudio(chave); } catch (x) { dados = null; }
+  if (!dados || !div.isConnected) return;
+  if (urlsFotos.has(chave)) URL.revokeObjectURL(urlsFotos.get(chave));
+  const url = URL.createObjectURL(dados.blob);
+  urlsFotos.set(chave, url);
+  const img = el('img', { alt: 'Foto de ' + angulo, decoding: 'async' });
+  img.onload = () => {
+    if (foto.largura === img.naturalWidth && foto.altura === img.naturalHeight) return;
+    foto.largura = img.naturalWidth;
+    foto.altura = img.naturalHeight;
+    guardar();
+    acertarFoto(div, foto);
+  };
+  img.onerror = () => { quadro.replaceChildren(el('span', { class: 'foto-vazia pequena' }, foto.arquivo)); };
+  img.src = url;
+  quadro.replaceChildren(img);
+}
+
+function acertarFoto(div, foto) {
+  const est = div.querySelector('.foto-estado');
+  const info = div.querySelector('.foto-info');
+  const barra = div.querySelector('.foto-barra');
+  div.classList.toggle('salva', !!foto && foto.estado === 'salva');
+  est.className = 'foto-estado';
+  delete est.dataset.acao;
+  barra.hidden = true;
+  if (!foto || !foto.arquivo) {
+    est.textContent = 'Sem foto';
+    info.textContent = '';
+    return;
+  }
+  const mp = (foto.largura * foto.altura) / 1e6;
+  info.textContent = (foto.largura
+    ? `${foto.largura} × ${foto.altura} (${mp.toLocaleString('pt-BR', { maximumFractionDigits: mp < 10 ? 1 : 0 })} MP) · ` : '')
+    + mb(foto.tamanho || 0);
+  if (foto.estado === 'salva') {
+    est.classList.add('bom');
+    est.textContent = '☁ No Drive: ' + foto.arquivo;
+  } else if (foto.estado === 'enviando') {
+    est.textContent = `⇪ Enviando ${foto.progresso || 0}%`;
+    barra.hidden = false;
+    barra.firstChild.style.width = (foto.progresso || 0) + '%';
+  } else if (foto.estado === 'erro') {
+    est.classList.add('erro');
+    est.dataset.acao = 'reenviar';
+    est.textContent = '⚠ Não foi para o Drive: ' + (foto.erro || '') + ' Toque aqui para tentar de novo.';
+  } else {
+    est.textContent = '⏳ Esperando para ir ao Drive';
+  }
+}
+
+function redesenharFoto(p, angulo) {
+  if (p.id !== estado.atual) return;
+  const div = document.querySelector(`.foto[data-a="${angulo}"]`);
+  if (div) acertarFoto(div, p.fotos[angulo]);
+}
+
+function extensaoFoto(tipo, nome) {
+  const t = String(tipo).toLowerCase();
+  if (t.includes('jpeg') || t.includes('jpg')) return 'jpg';
+  for (const e of ['png', 'webp', 'heic', 'heif', 'dng']) if (t.includes(e)) return e;
+  const m = /\.(jpe?g|png|webp|heic|heif|dng)$/i.exec(nome || '');
+  return m ? m[1].toLowerCase().replace('jpeg', 'jpg') : 'jpg';
+}
+
+const TIPO_DA_EXTENSAO = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif', dng: 'image/x-adobe-dng' };
+
+async function receberFoto(pid, angulo, arquivo) {
+  const p = estado.personagens[pid];
+  if (!p || !arquivo || !ANGULOS.some((a) => a.id === angulo)) return;
+  if (!p.slug) { avisar('Ponha o nome do personagem antes das fotos.', true); return; }
+  const ext = extensaoFoto(arquivo.type, arquivo.name);
+  if (!/^image\//.test(arquivo.type) && !/\.(jpe?g|png|webp|heic|heif|dng)$/i.test(arquivo.name || '')) {
+    avisar('Isso não parece uma foto.', true);
+    return;
+  }
+  if (arquivo.size > 300 * 1048576) { avisar(`Foto grande demais (${mb(arquivo.size)}; o máximo é 300 MB).`, true); return; }
+  const foto = p.fotos[angulo] || {};
+  const versao = (foto.versao || 0) + 1;
+  const tipo = arquivo.type || TIPO_DA_EXTENSAO[ext];
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  try {
+    // Guarda uma cópia no celular: a foto vai para o Drive mesmo se a internet cair ou o app fechar.
+    await guardarAudio(chaveFoto(p.id, angulo), { blob: arquivo, tipo, versao });
+  } catch (x) {
+    avisar('Não deu para guardar a foto no celular (falta espaço?): ' + ((x && x.message) || x), true);
+    return;
+  }
+  p.fotos[angulo] = {
+    arquivo: `${p.slug}_${angulo}.${ext}`, tipo, tamanho: arquivo.size, versao, estado: 'pendente',
+    erro: '', progresso: 0, sessao: '', sessaoVersao: 0, url: '', largura: 0, altura: 0,
+  };
+  guardar(true);
+  if (p.id === estado.atual) {
+    const div = document.querySelector(`.foto[data-a="${angulo}"]`);
+    if (div) { acertarFoto(div, p.fotos[angulo]); mostrarFoto(div, p, angulo); }
+    desenharSlug();
+  }
+  desenharRodape();
+  enviarFotos();
+}
+
 function desenharRodape() {
   const p = atual();
   const link = $('link-pasta');
   link.hidden = !p.pasta;
   if (p.pasta) link.href = p.pasta;
   let n = 0;
+  let nf = 0;
   for (const q of Object.values(estado.personagens)) {
     for (const m of MOMENTOS) for (const f of q.falas[m.id] || []) if (f.estado === 'pendente' || f.estado === 'erro') n++;
+    for (const f of Object.values(q.fotos || {})) if (f.estado === 'pendente' || f.estado === 'erro' || f.estado === 'enviando') nf++;
   }
+  const coisas = [n ? `${n} áudio(s)` : '', nf ? `${nf} foto(s)` : ''].filter(Boolean).join(' e ');
   const pend = $('pendentes');
-  pend.textContent = n ? `${n} áudio(s) esperando para ir ao Drive. Toque aqui para enviar agora.` : 'Tudo que foi gravado já está no Drive.';
-  pend.classList.toggle('erro', n > 0);
-  pend.dataset.acao = n ? 'reenviar' : '';
+  pend.textContent = coisas ? `${coisas} esperando para ir ao Drive. Toque aqui para enviar agora.` : 'Tudo que foi gravado já está no Drive.';
+  pend.classList.toggle('erro', !!coisas);
+  pend.dataset.acao = coisas ? 'reenviar' : '';
 }
 
 let esperaAviso = 0;
@@ -425,6 +586,10 @@ async function gerar(momentos, modo) {
     desenharMomentos();
     status.className = 'status bom';
     status.textContent = `${novasTotal} falas novas pelo ${nomeDaIA(r.ia)} (${r.modelo}) em ${((performance.now() - t0) / 1000).toFixed(0)} s.`;
+    if (lista.includes('especial') && !(r.falas && 'especial' in r.falas)) {
+      status.className = 'status erro';
+      status.textContent += ' O especial ficou sem falas: ' + PONTE_VELHA;
+    }
     if (!momentos) document.querySelector('.momento').scrollIntoView({ behavior: 'smooth' });
   } catch (x) {
     status.className = 'status erro';
@@ -588,6 +753,148 @@ async function enviarPendentes() {
   }
 }
 
+// Fotos: fila própria, para uma foto grande não segurar os áudios.
+let enviandoFotos = false;
+let diretoNaoDa = false; // o navegador já recusou mandar direto ao Drive: nesta vez vai tudo pela ponte
+
+const fotoPendente = () => Object.values(estado.personagens).some((p) =>
+  Object.values(p.fotos || {}).some((f) => f.estado === 'pendente'));
+
+async function enviarFotos() {
+  if (enviandoFotos || !estado.ajustes.ponte) { desenharRodape(); return; }
+  enviandoFotos = true;
+  try {
+    for (let volta = 0; volta < 5; volta++) {
+      let algum = false;
+      for (const p of Object.values(estado.personagens)) {
+        for (const a of ANGULOS) {
+          const foto = (p.fotos || {})[a.id];
+          if (!foto || (foto.estado !== 'pendente' && foto.estado !== 'erro')) continue;
+          const dados = await lerAudio(chaveFoto(p.id, a.id)).catch(() => null);
+          if (!dados) { foto.estado = 'erro'; foto.erro = 'a foto sumiu do celular, tire de novo.'; redesenharFoto(p, a.id); continue; }
+          algum = true;
+          foto.estado = 'enviando';
+          foto.progresso = 0;
+          foto.erro = '';
+          redesenharFoto(p, a.id);
+          desenharRodape();
+          try {
+            await mandarFoto(p, a.id, foto, dados);
+            // Tirou outra foto enquanto esta subia: manda a nova na próxima volta.
+            foto.estado = p.fotos[a.id] === foto && foto.versao === dados.versao ? 'salva' : 'pendente';
+          } catch (x) {
+            foto.estado = 'erro';
+            foto.erro = x.message;
+          }
+          guardar(true);
+          redesenharFoto(p, a.id);
+          desenharRodape();
+          if (!navigator.onLine) return;
+        }
+      }
+      if (!algum || !fotoPendente()) break;
+    }
+  } finally {
+    enviandoFotos = false;
+    desenharRodape();
+  }
+}
+
+async function mandarFoto(p, angulo, foto, dados) {
+  const blob = dados.blob;
+  const total = blob.size;
+  const tipo = dados.tipo || blob.type || 'image/jpeg';
+  const base = { personagem: p.nome.trim() || p.slug, slug: p.slug, angulo, arquivo: foto.arquivo, mime: tipo };
+  const andou = (bytes) => {
+    const pct = Math.min(100, Math.floor(100 * bytes / total));
+    if (pct === foto.progresso) return;
+    foto.progresso = pct;
+    redesenharFoto(p, angulo);
+  };
+  const perguntar = () => ponte('fotoParte', { sessao: foto.sessao, tamanho: total, mime: tipo });
+  const abrir = async () => {
+    const r = await ponte('fotoIniciar', Object.assign({ tamanho: total, origem: location.origin }, base));
+    foto.sessao = r.sessao;
+    foto.sessaoVersao = dados.versao;
+    guardar(true);
+  };
+  let id = '';
+  let recebido = -1;
+
+  // 1. O app fechou ou a internet caiu no meio: pergunta ao Drive quanto já chegou e continua dali.
+  if (foto.sessao && foto.sessaoVersao === dados.versao) {
+    const st = await perguntar().catch((x) => { if (x.message === PONTE_VELHA) throw x; return { expirou: true }; });
+    if (st.completo) id = st.id;
+    else if (!st.expirou) recebido = st.recebido;
+  }
+
+  // 2. Envio novo: tenta mandar a foto inteira direto ao Drive (mais rápido, sem passar pela ponte).
+  if (!id && recebido < 0) {
+    await abrir();
+    recebido = 0;
+    if (!diretoNaoDa) {
+      try {
+        const j = await mandarDireto(foto.sessao, blob, andou);
+        if (j && j.id) id = j.id;
+      } catch (x) {
+        if (!x.andou) diretoNaoDa = true;
+      }
+      if (!id) {
+        const st = await perguntar().catch(() => ({ expirou: true }));
+        if (st.completo) id = st.id;
+        else if (!st.expirou) recebido = st.recebido;
+        else { await abrir(); recebido = 0; }
+      }
+    }
+  }
+
+  // 3. O resto vai em pedaços de 4 MB pela ponte.
+  while (!id) {
+    andou(recebido);
+    const fim = Math.min(recebido + PEDACO_FOTO, total);
+    const r = await ponte('fotoParte', {
+      sessao: foto.sessao, tamanho: total, mime: tipo, inicio: recebido, dados: await base64(blob.slice(recebido, fim)),
+    });
+    if (r.expirou) { foto.sessao = ''; throw new Error('o envio expirou no Drive.'); }
+    if (r.completo) id = r.id;
+    else if (r.recebido > recebido) recebido = r.recebido;
+    else throw new Error('o Drive não aceitou o pedaço da foto.');
+  }
+  andou(total);
+  const fim = await ponte('fotoPronta', Object.assign({ id }, base));
+  foto.url = fim.url;
+  foto.sessao = '';
+  if (fim.pasta) p.pasta = fim.pasta;
+}
+
+// Manda a foto inteira para o link da sessão do Drive. Se o navegador não deixar (CORS), falha sem ter
+// mandado nada (x.andou = false); se cair no meio, a ponte pergunta ao Drive quanto chegou.
+function mandarDireto(url, blob, aoAndar) {
+  return new Promise((ok, falha) => {
+    const x = new XMLHttpRequest();
+    let andou = false;
+    let parado = 0;
+    const vigiar = () => { clearTimeout(parado); parado = setTimeout(() => x.abort(), 60000); };
+    const erro = (msg) => { clearTimeout(parado); const e = new Error(msg); e.andou = andou; falha(e); };
+    x.open('PUT', url);
+    x.upload.onprogress = (e) => { if (e.loaded > 0) andou = true; vigiar(); aoAndar(e.loaded); };
+    x.onload = () => {
+      clearTimeout(parado);
+      if (x.status !== 200 && x.status !== 201) { andou = true; erro('O Drive respondeu ' + x.status); return; }
+      try { ok(JSON.parse(x.responseText)); } catch (e) { ok({}); }
+    };
+    x.onerror = () => erro('Não deu para mandar direto ao Drive.');
+    x.onabort = () => erro('O envio direto parou.');
+    vigiar();
+    x.send(blob);
+  });
+}
+
+function enviarTudo() {
+  enviarPendentes();
+  enviarFotos();
+}
+
 // ------------------------------------------------------------------ ditado (nome e história por voz)
 
 async function ditar(botao) {
@@ -676,6 +983,10 @@ async function testarPonte() {
     ];
     st.className = 'status bom';
     st.textContent = `Ponte ok (versão ${r.versao}). ${ias.join(' · ')}. A pasta "${PASTA_RAIZ}" está no seu Drive.`;
+    if ((r.versao || 0) < VERSAO_PONTE) {
+      st.className = 'status erro';
+      st.textContent += ` Sem fotos nem falas do especial: ${PONTE_VELHA}`;
+    }
   } catch (x) {
     st.className = 'status erro';
     st.textContent = x.message;
@@ -705,7 +1016,7 @@ function ligar() {
     guardar(true);
     $('aviso-ponte').hidden = !!estado.ajustes.ponte;
     avisar('Ajustes salvos.');
-    enviarPendentes();
+    enviarTudo();
   });
 
   $('sel-personagem').onchange = (e) => {
@@ -724,10 +1035,13 @@ function ligar() {
     const p = atual();
     const falas = MOMENTOS.flatMap((m) => p.falas[m.id] || []);
     const presas = falas.filter((f) => f.estado === 'pendente' || f.estado === 'erro').length;
+    const fotosPresas = Object.values(p.fotos || {}).filter((f) => f.estado !== 'salva').length;
     let pergunta = `Tirar "${p.nome || '(sem nome)'}" deste celular? O que já está no Drive continua lá.`;
     if (presas) pergunta += `\n\nATENÇÃO: ${presas} áudio(s) ainda não foram para o Drive e vão se perder.`;
+    if (fotosPresas) pergunta += `\n\nATENÇÃO: ${fotosPresas} foto(s) ainda não foram para o Drive e vão se perder.`;
     if (!confirm(pergunta)) return;
     for (const f of falas) await apagarAudio(f.id).catch(() => {});
+    for (const a of ANGULOS) await apagarAudio(chaveFoto(p.id, a.id)).catch(() => {});
     delete estado.personagens[p.id];
     const ids = Object.keys(estado.personagens);
     estado.atual = ids.length ? ids[0] : novoPersonagem(estado).id;
@@ -756,7 +1070,36 @@ function ligar() {
     b.onclick = () => { estado.ajustes.ia = b.dataset.ia; guardar(true); desenharIA(); };
   });
   $('bt-gerar').onclick = () => gerar(null, 'trocar');
-  $('pendentes').onclick = () => { if ($('pendentes').dataset.acao) enviarPendentes(); };
+  $('pendentes').onclick = () => { if ($('pendentes').dataset.acao) enviarTudo(); };
+
+  // Fotos: "Câmera" abre o app de câmera do celular (com a resolução que estiver configurada nele, ex.: 200 MP);
+  // "Galeria" escolhe uma foto já tirada.
+  $('fotos-grade').addEventListener('click', (e) => {
+    const alvo = e.target.closest('[data-acao]');
+    if (!alvo) return;
+    const angulo = alvo.closest('.foto').dataset.a;
+    const acao = alvo.dataset.acao;
+    const p = atual();
+    if (acao === 'camera' || acao === 'galeria') {
+      if (!p.slug) { avisar('Ponha o nome do personagem antes das fotos.', true); $('nome').focus(); return; }
+      const entrada = $(acao === 'camera' ? 'in-camera' : 'in-galeria');
+      entrada.value = '';
+      entrada.dataset.angulo = angulo;
+      entrada.dataset.pid = p.id;
+      entrada.click();
+    } else if (acao === 'reenviar') {
+      enviarFotos();
+    } else if (acao === 'abrir') {
+      const f = p.fotos[angulo];
+      if (f && f.estado === 'salva' && f.url) window.open(f.url, '_blank', 'noopener');
+    }
+  });
+  for (const id of ['in-camera', 'in-galeria']) {
+    $(id).addEventListener('change', (e) => {
+      const arq = e.target.files && e.target.files[0];
+      if (arq) receberFoto(e.target.dataset.pid, e.target.dataset.angulo, arq);
+    });
+  }
 
   const caixa = $('momentos');
   caixa.addEventListener('input', (e) => {
@@ -821,7 +1164,7 @@ function ligar() {
     }
   });
 
-  window.addEventListener('online', enviarPendentes);
+  window.addEventListener('online', enviarTudo);
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     instalar = e;
@@ -845,11 +1188,12 @@ function comecar() {
   // Se o app fechou no meio de um envio, a fala volta para a fila.
   for (const p of Object.values(estado.personagens)) {
     for (const m of MOMENTOS) for (const f of p.falas[m.id] || []) if (f.estado === 'enviando') f.estado = 'pendente';
+    for (const f of Object.values(p.fotos)) if (f.estado === 'enviando') f.estado = 'pendente';
   }
   guardar(true);
   ligar();
   desenharTudo();
-  enviarPendentes();
+  enviarTudo();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
