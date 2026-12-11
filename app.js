@@ -136,19 +136,21 @@ async function ponte(acao, dados, ajustes) {
   const ctl = new AbortController();
   const tempo = setTimeout(() => ctl.abort(), 150000);
   let r;
+  let texto;
   try {
     // Corpo em texto puro: o navegador não faz a consulta prévia (CORS), que o Apps Script não atende.
     r = await fetch(url, { method: 'POST', body: JSON.stringify(Object.assign({ acao, senha }, dados)), signal: ctl.signal });
+    texto = await r.text();
   } catch (x) {
-    if (x.name === 'AbortError') throw new Error('A ponte demorou demais. Tente de novo.');
-    if (!navigator.onLine) throw new Error('Sem internet.');
-    throw new Error('Não deu para falar com a ponte. Confira o link (termina em /exec) e se a implantação é para "Qualquer pessoa".');
+    if (x.name === 'AbortError') throw erroDeRede('A internet está fraca: a ponte não respondeu a tempo.');
+    if (!navigator.onLine) throw erroDeRede('Sem internet.');
+    throw erroDeRede('Sem conexão com a ponte (internet fraca ou caída).');
   } finally {
     clearTimeout(tempo);
   }
-  const texto = await r.text();
   let j;
   try { j = JSON.parse(texto); } catch (x) {
+    if (r.status >= 500 || r.status === 429) throw erroDeRede(`O Google não respondeu direito agora (${r.status}).`);
     throw new Error('A ponte respondeu algo estranho (' + r.status + '). Confira o link e a implantação.');
   }
   if (!j.ok) {
@@ -156,6 +158,34 @@ async function ponte(acao, dados, ajustes) {
     throw new Error(j.erro || 'Erro na ponte.');
   }
   return j;
+}
+
+// Erro de internet (caída, fraca ou lenta): o que está guardado no celular continua lá e o app tenta de novo
+// sozinho mais tarde. Os outros erros (senha errada, ponte velha…) precisam de alguém mexer.
+function erroDeRede(texto) {
+  const x = new Error(texto);
+  x.rede = true;
+  return x;
+}
+
+// ------------------------------------------------------------------ reenvio sozinho
+// Com internet fraca o celular nem sempre avisa que a internet "voltou". Então, enquanto tiver áudio ou foto
+// guardado no celular esperando, o app tenta de novo sozinho, cada vez esperando mais (15 s, 30 s, 1 min…
+// até 5 min). Ao voltar a internet, ao abrir o app ou ao voltar para ele, tenta na hora.
+let reenvio = 0;
+let esperaReenvio = 15000;
+
+function agendarReenvio() {
+  if (reenvio) return;
+  reenvio = setTimeout(() => { reenvio = 0; enviarTudo(); }, esperaReenvio);
+  esperaReenvio = Math.min(esperaReenvio * 2, 300000);
+}
+
+function reenviarJa() {
+  clearTimeout(reenvio);
+  reenvio = 0;
+  esperaReenvio = 15000;
+  enviarTudo();
 }
 
 const PONTE_VELHA = 'A ponte está desatualizada: cole o código novo dela no Apps Script e faça "Nova versão" na implantação.';
@@ -372,7 +402,8 @@ function acertarFala(div, f) {
     est.classList.add('bom');
     est.append('☁ No Drive: ' + f.arquivo);
   } else if (f.estado === 'pendente') {
-    est.append('⏳ Esperando para ir ao Drive: ' + f.arquivo);
+    est.append('📱 Guardado no celular, esperando para ir ao Drive: ' + f.arquivo
+      + (f.erro ? ` (${f.erro} Vai sozinho quando der.)` : ''));
   } else if (f.estado === 'enviando') {
     est.append('⇪ Enviando ' + f.arquivo + '…');
   } else if (f.estado === 'erro') {
@@ -517,7 +548,8 @@ function acertarFoto(div, foto) {
     est.classList.add('local');
     est.textContent = '📱 Só no celular. Confira (toque na foto para ver grande) e toque em Enviar.';
   } else {
-    est.textContent = estado.ajustes.ponte ? '⏳ Esperando para ir ao Drive' : '⏳ Esperando: falta a ponte nos Ajustes';
+    est.textContent = !estado.ajustes.ponte ? '📱 Guardada no celular. Falta a ponte nos Ajustes.'
+      : '📱 Guardada no celular, esperando para ir ao Drive' + (foto.erro ? ` (${foto.erro} Vai sozinha quando der.)` : '');
   }
 }
 
@@ -657,24 +689,33 @@ function desenharRodape() {
   const link = $('link-pasta');
   link.hidden = !p.pasta;
   if (p.pasta) link.href = p.pasta;
-  let n = 0;
-  let nf = 0;
+  // O que está guardado no celular esperando o Drive, por personagem.
+  const naFila = ['pendente', 'erro', 'enviando'];
+  const plural = (k, um, varios) => `${k} ${k > 1 ? varios : um}`;
+  const lista = [];
   let nl = 0;
   for (const q of Object.values(estado.personagens)) {
-    for (const m of MOMENTOS) for (const f of q.falas[m.id] || []) if (f.estado === 'pendente' || f.estado === 'erro') n++;
+    let a = 0;
+    let fo = 0;
+    for (const m of MOMENTOS) for (const f of q.falas[m.id] || []) if (naFila.includes(f.estado)) a++;
     for (const f of Object.values(q.fotos || {})) {
-      if (f.estado === 'pendente' || f.estado === 'erro' || f.estado === 'enviando') nf++;
+      if (naFila.includes(f.estado)) fo++;
       else if (f.estado === 'local') nl++;
     }
+    const coisas = [a ? plural(a, 'áudio', 'áudios') : '', fo ? plural(fo, 'foto', 'fotos') : ''].filter(Boolean).join(' e ');
+    if (coisas) lista.push(`${q.nome.trim() || '(sem nome)'}: ${coisas}`);
   }
-  const coisas = [n ? `${n} áudio(s)` : '', nf ? `${nf} foto(s)` : ''].filter(Boolean).join(' e ');
   const pend = $('pendentes');
   const partes = [];
-  if (coisas) partes.push(`${coisas} esperando para ir ao Drive. Toque aqui para enviar agora.`);
+  if (lista.length) {
+    partes.push(`📱 Guardado no celular, esperando para ir ao Drive: ${lista.join(' · ')}.`);
+    partes.push(navigator.onLine ? 'Vai sozinho; toque aqui para tentar agora.'
+      : 'Sem internet agora: vai sozinho quando ela voltar (com o app aberto, ou quando você abrir de novo).');
+  }
   if (nl) partes.push(`${nl} foto(s) só no celular: confira e toque em ☁ Enviar.`);
   pend.textContent = partes.length ? partes.join(' ') : 'Tudo que foi gravado já está no Drive.';
   pend.classList.toggle('erro', partes.length > 0);
-  pend.dataset.acao = coisas ? 'reenviar' : '';
+  pend.dataset.acao = lista.length ? 'reenviar' : '';
 }
 
 let esperaAviso = 0;
@@ -817,6 +858,14 @@ async function gravarFala(id) {
     const r = await g.parar();
     sair();
     if (r.duracao < 0.4 || r.blob.size < 800) { avisar('Ficou curto demais. Grave de novo.', true); return; }
+    // Primeiro guarda o áudio no celular (IndexedDB): é ele que vai para o Drive, agora ou quando tiver internet.
+    const versao = (f.versao || 0) + 1;
+    try {
+      await guardarAudio(f.id, { blob: r.blob, mime: r.mime, versao });
+    } catch (x) {
+      avisar('Não deu para guardar o áudio no celular (falta espaço?): ' + ((x && x.message) || x), true);
+      return;
+    }
     if (f.n == null) {
       p.contador[m] = (p.contador[m] || 0) + 1;
       f.n = p.contador[m];
@@ -826,8 +875,7 @@ async function gravarFala(id) {
     f.fixa = true;
     f.estado = 'pendente';
     f.erro = '';
-    f.versao = (f.versao || 0) + 1;
-    await guardarAudio(f.id, { blob: r.blob, mime: r.mime, versao: f.versao });
+    f.versao = versao;
     guardar(true);
     redesenharFala(f);
     desenharSlug();
@@ -887,8 +935,12 @@ function resumo(p, semAudio) {
 }
 
 let enviando = false;
+const temAudioEsperando = () => Object.values(estado.personagens).some((p) =>
+  MOMENTOS.some((m) => (p.falas[m.id] || []).some((f) => f.estado === 'pendente' || f.estado === 'erro')));
+
 async function enviarPendentes() {
   if (enviando || !estado.ajustes.ponte) { desenharRodape(); return; }
+  if (!navigator.onLine) { if (temAudioEsperando()) agendarReenvio(); desenharRodape(); return; }
   enviando = true;
   try {
     for (let volta = 0; volta < 5; volta++) {
@@ -912,14 +964,22 @@ async function enviarPendentes() {
               // Regravou enquanto enviava: manda a versão nova na próxima volta.
               f.estado = (f.versao || 0) === (audio.versao || 0) ? 'salva' : 'pendente';
               f.erro = '';
+              esperaReenvio = 15000;
             } catch (x) {
-              f.estado = 'erro';
+              f.estado = x.rede ? 'pendente' : 'erro';
               f.erro = x.message;
+              if (x.rede) {
+                // Sem internet ou internet fraca: o áudio continua guardado no celular e vai sozinho depois.
+                guardar(true);
+                redesenharFala(f);
+                agendarReenvio();
+                return;
+              }
             }
             guardar(true);
             redesenharFala(f);
             desenharRodape();
-            if (!navigator.onLine) return;
+            if (!navigator.onLine) { agendarReenvio(); return; }
           }
         }
       }
@@ -940,9 +1000,12 @@ let diretoNaoDa = false; // o navegador já recusou mandar direto ao Drive: nest
 
 const fotoPendente = () => Object.values(estado.personagens).some((p) =>
   Object.values(p.fotos || {}).some((f) => f.estado === 'pendente'));
+const fotoEsperando = () => Object.values(estado.personagens).some((p) =>
+  Object.values(p.fotos || {}).some((f) => f.estado === 'pendente' || f.estado === 'erro'));
 
 async function enviarFotos() {
   if (enviandoFotos || !estado.ajustes.ponte) { desenharRodape(); return; }
+  if (!navigator.onLine) { if (fotoEsperando()) agendarReenvio(); desenharRodape(); return; }
   enviandoFotos = true;
   try {
     for (let volta = 0; volta < 5; volta++) {
@@ -970,14 +1033,22 @@ async function enviarFotos() {
               const { anterior: _velha, ...dela } = foto;
               agora.anterior = { ...dela, sessao: '', progresso: 0 };
             }
+            esperaReenvio = 15000;
           } catch (x) {
-            foto.estado = 'erro';
+            foto.estado = x.rede ? 'pendente' : 'erro';
             foto.erro = x.message;
+            if (x.rede) {
+              // Internet caiu ou está fraca: a foto (e o pedaço que já chegou ao Drive) fica e continua depois.
+              guardar(true);
+              redesenharFoto(p, a.id);
+              agendarReenvio();
+              return;
+            }
           }
           guardar(true);
           redesenharFoto(p, a.id);
           desenharRodape();
-          if (!navigator.onLine) return;
+          if (!navigator.onLine) { agendarReenvio(); return; }
         }
       }
       if (!algum || !fotoPendente()) break;
@@ -1011,7 +1082,7 @@ async function mandarFoto(p, angulo, foto, dados) {
 
   // 1. O app fechou ou a internet caiu no meio: pergunta ao Drive quanto já chegou e continua dali.
   if (foto.sessao && foto.sessaoVersao === dados.versao) {
-    const st = await perguntar().catch((x) => { if (x.message === PONTE_VELHA) throw x; return { expirou: true }; });
+    const st = await perguntar().catch((x) => { if (x.message === PONTE_VELHA || x.rede) throw x; return { expirou: true }; });
     if (st.completo) id = st.id;
     else if (!st.expirou) recebido = st.recebido;
   }
@@ -1028,7 +1099,7 @@ async function mandarFoto(p, angulo, foto, dados) {
         if (!x.andou) diretoNaoDa = true;
       }
       if (!id) {
-        const st = await perguntar().catch(() => ({ expirou: true }));
+        const st = await perguntar().catch((x) => { if (x.rede) throw x; return { expirou: true }; });
         if (st.completo) id = st.id;
         else if (!st.expirou) recebido = st.recebido;
         else { await abrir(); recebido = 0; }
@@ -1179,6 +1250,7 @@ async function testarPonte() {
   } catch (x) {
     st.className = 'status erro';
     st.textContent = x.message;
+    if (x.rede && navigator.onLine) st.textContent += ' Se a internet estiver boa, confira o link (termina em /exec) e se a implantação é para "Qualquer pessoa".';
   }
 }
 
@@ -1259,7 +1331,7 @@ function ligar() {
     b.onclick = () => { estado.ajustes.ia = b.dataset.ia; guardar(true); desenharIA(); };
   });
   $('bt-gerar').onclick = () => gerar(null, 'trocar');
-  $('pendentes').onclick = () => { if ($('pendentes').dataset.acao) enviarTudo(); };
+  $('pendentes').onclick = () => { if ($('pendentes').dataset.acao) reenviarJa(); };
 
   // Fotos: "Câmera" abre o app de câmera do celular (com a resolução que estiver configurada nele, ex.: 200 MP);
   // "Galeria" escolhe uma foto já tirada.
@@ -1330,7 +1402,7 @@ function ligar() {
     if (!achou) return;
     const { f, lista, i } = achou;
     if (acao === 'gravar') return gravarFala(f.id);
-    if (acao === 'reenviar') return enviarPendentes();
+    if (acao === 'reenviar') return reenviarJa();
     if (acao === 'apagar-drive') return apagarFalaDoDrive(p, achou.m, f, alvo);
     if (acao === 'ouvir') {
       const a = await lerAudio(f.id);
@@ -1360,7 +1432,10 @@ function ligar() {
     }
   });
 
-  window.addEventListener('online', enviarTudo);
+  window.addEventListener('online', () => { desenharRodape(); reenviarJa(); });
+  window.addEventListener('offline', desenharRodape);
+  // Voltou para o app (estava em outro app ou com a tela apagada): tenta mandar o que ficou.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') enviarTudo(); });
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     instalar = e;
@@ -1387,6 +1462,8 @@ function comecar() {
     for (const f of Object.values(p.fotos)) if (f.estado === 'enviando') f.estado = 'pendente';
   }
   guardar(true);
+  // Pede ao Android para não apagar o que o app guarda (áudios e fotos esperando o Drive) quando falta espaço.
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   ligar();
   desenharTudo();
   enviarTudo();

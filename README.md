@@ -91,8 +91,10 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   ele terminar. O áudio vai sozinho para o Drive (☁ No Drive: …). **▶** ouve de novo, **● Regravar** grava por cima
   (o áudio velho vai para a lixeira do Drive, que guarda por 30 dias), **🗑** apaga o áudio do Drive (vai para a lixeira de
   lá; a fala fica na lista, sem áudio, para gravar de novo), **✕** tira a fala da lista (no Drive ela fica).
-- Sem internet, o áudio fica guardado no celular e vai para o Drive quando a internet voltar
-  (ou quando você tocar no aviso de "esperando para ir ao Drive").
+- Sem internet ou com internet fraca, o áudio e a foto ficam guardados no celular e o app manda
+  sozinho quando der: tenta de novo de tempos em tempos (de 15 s até 5 min), na hora em que a
+  internet volta e quando você abre o app. O aviso lá embaixo mostra, por personagem, o que está
+  esperando; tocar nele tenta na hora. Com o app fechado nada sobe: abra o app com internet.
 - **Fotos** (antes do Início): em cada ângulo, **📷 Câmera** abre a câmera do celular e **🖼 Galeria** escolhe uma foto
   já tirada. Se a câmera que abre não estiver em 200 MP, tire no app Câmera normal e use a Galeria. A foto fica
   **só no celular** até você conferir (toque nela para ver grande) e tocar em **☁ Enviar**; se não ficou boa,

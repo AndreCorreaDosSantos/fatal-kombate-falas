@@ -9,6 +9,8 @@
 // --servir   abre o app em http://127.0.0.1:8786 e a ponte em http://127.0.0.1:8787/exec (senha "teste123");
 //            o "Drive" recebe as fotos direto em http://127.0.0.1:8787/envio-drive (como o envio em partes do Google)
 // --direto-falha  com --servir: o envio direto das fotos é recusado (CORS), para testar o envio em pedaços pela ponte
+// Internet ruim, com --servir: curl "http://127.0.0.1:8787/teste-rede?estado=fora" (corta a conexão), "lenta" (tudo
+// demora 8 s, inclusive abrir o app) ou "boa" (volta ao normal).
 // --testar   roda a sequência de testes direto na ponte e sai (código 1 se algo falhar)
 // O "Drive" falso é uma pasta do PC (--drive); a lixeira dele fica em <pasta>/_lixeira.
 // As chaves nunca são impressas.
@@ -482,9 +484,17 @@ async function testar(audioDitado) {
 
 const TIPOS = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.json': 'application/json' };
 
+let rede = 'boa'; // com --servir: 'fora' corta a conexão, 'lenta' demora 8 s para responder
+
+function comRede(req, fazer) {
+  if (rede === 'fora') { req.socket.destroy(); return; }
+  if (rede === 'lenta') { setTimeout(fazer, 8000); return; }
+  fazer();
+}
+
 function servir() {
   if (!fs.existsSync(DRIVE)) { fs.mkdirSync(DRIVE, { recursive: true }); fs.writeFileSync(MARCA, ''); }
-  http.createServer((req, res) => {
+  http.createServer((req, res) => comRede(req, () => {
     const url = new URL(req.url, 'http://x');
     let arq = path.normalize(path.join(APP, decodeURIComponent(url.pathname)));
     if (!arq.startsWith(APP)) { res.writeHead(403).end(); return; }
@@ -492,7 +502,7 @@ function servir() {
     if (!fs.existsSync(arq)) { res.writeHead(404).end('não achei'); return; }
     res.writeHead(200, { 'Content-Type': TIPOS[path.extname(arq)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
     fs.createReadStream(arq).pipe(res);
-  }).listen(8786, '127.0.0.1');
+  })).listen(8786, '127.0.0.1');
 
   // A ponte abre as sessões de envio aqui mesmo, para o navegador poder mandar a foto direto.
   urlEnvio = 'http://127.0.0.1:8787/envio-drive';
@@ -500,6 +510,16 @@ function servir() {
   const diretoFalha = tem('--direto-falha');
 
   http.createServer((req, res) => {
+    if (req.url.startsWith('/teste-rede')) {
+      rede = new URL(req.url, 'http://x').searchParams.get('estado') || 'boa';
+      console.log(new Date().toLocaleTimeString('pt-BR'), 'internet de teste:', rede);
+      res.writeHead(200).end(rede);
+      return;
+    }
+    comRede(req, () => responderPonte(req, res));
+  }).listen(8787, '127.0.0.1');
+
+  function responderPonte(req, res) {
     if (req.url.startsWith('/envio-drive')) {
       // Como o envio em partes do Google: aceita o navegador de outro site (CORS) com a origem que abriu a sessão.
       const id = new URL(req.url, 'http://x').searchParams.get('upload_id');
@@ -539,7 +559,7 @@ function servir() {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
       res.end(saida.conteudo);
     });
-  }).listen(8787, '127.0.0.1');
+  }
   console.log(`App: http://127.0.0.1:8786/   Ponte: http://127.0.0.1:8787/exec   Senha: ${SENHA}   Drive falso: ${DRIVE}`);
   console.log(`Link de configuração: http://127.0.0.1:8786/#ponte=${encodeURIComponent('http://127.0.0.1:8787/exec')}&senha=${SENHA}`);
 }
