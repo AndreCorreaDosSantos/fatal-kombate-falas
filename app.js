@@ -383,13 +383,41 @@ function mb(bytes) {
   return (bytes / 1048576).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' MB';
 }
 
+// Bonequinho de cada ângulo, como guia da pose: de frente (com rosto), de lado (o nariz aponta para onde ele
+// fica olhando na foto: com o ombro esquerdo para a câmera ele olha para a esquerda da foto) e de costas.
+function boneco(angulo) {
+  if (angulo === 'esquerda' || angulo === 'direita') {
+    const lado = '<circle cx="30" cy="14" r="9"/><path d="M21.5 11.5 18 16.5l4.5 1z"/>'
+      + '<circle cx="25" cy="12.5" r="1.5" fill="#120904"/>'
+      + '<rect x="22.5" y="25" width="15" height="32" rx="6"/>'
+      + '<g fill="none" stroke-linecap="round" stroke-linejoin="round">'
+      + '<path d="M28 57 26 91h-6M32 57l2 34h-6" stroke="currentColor" stroke-width="7"/>'
+      + '<path d="M30.5 30 27 53" stroke="#120904" stroke-width="8"/>' // o braço do lado da câmera, com contorno
+      + '<path d="M30.5 30 27 53" stroke="currentColor" stroke-width="5"/></g>';
+    return angulo === 'direita' ? `<g transform="matrix(-1 0 0 1 60 0)">${lado}</g>` : lado;
+  }
+  const corpo = '<circle cx="30" cy="14" r="9"/><rect x="20" y="25" width="20" height="32" rx="6"/>'
+    + '<g fill="none" stroke="currentColor" stroke-linecap="round">'
+    + '<path d="M22 30 11 54M38 30l11 24" stroke-width="6"/><path d="M25 57 22 92M35 57l3 35" stroke-width="7"/></g>';
+  return corpo + (angulo === 'frente'
+    ? '<g fill="#120904"><circle cx="26.5" cy="13" r="1.5"/><circle cx="33.5" cy="13" r="1.5"/><rect x="27" y="17.5" width="6" height="1.5" rx=".75"/></g>'
+    : '<path d="M21 14a9 9 0 0 1 18 0c0 4-1.5 7-3.5 8.5h-11C22.5 21 21 18 21 14z" fill="#120904" opacity=".5"/>'); // cabelo da nuca
+}
+
+function figura(angulo, classe) {
+  const a = ANGULOS.find((x) => x.id === angulo);
+  const s = el('span', { class: classe, title: a ? a.nome : '' });
+  s.innerHTML = `<svg viewBox="0 0 60 100" fill="currentColor" aria-hidden="true">${boneco(angulo)}</svg>`;
+  return s;
+}
+
 function desenharFotos() {
   const p = atual();
   const grade = $('fotos-grade');
   grade.replaceChildren();
   for (const a of ANGULOS) {
     const div = el('div', { class: 'foto', 'data-a': a.id },
-      el('div', { class: 'foto-quadro', 'data-acao': 'abrir' }, el('span', { class: 'foto-vazia' }, '🧍')),
+      el('div', { class: 'foto-quadro', 'data-acao': 'abrir' }, figura(a.id, 'foto-vazia')),
       el('p', { class: 'foto-nome' }, a.nome),
       el('p', { class: 'foto-dica' }, a.dica),
       el('div', { class: 'foto-botoes' },
@@ -424,9 +452,10 @@ async function mostrarFoto(div, p, angulo) {
     guardar();
     acertarFoto(div, foto);
   };
-  img.onerror = () => { quadro.replaceChildren(el('span', { class: 'foto-vazia pequena' }, foto.arquivo)); };
+  // Foto que o navegador não mostra (ex.: .heic): fica o nome do arquivo. O selinho diz o ângulo.
+  img.onerror = () => { quadro.replaceChildren(el('span', { class: 'foto-texto' }, foto.arquivo), figura(angulo, 'foto-selo')); };
   img.src = url;
-  quadro.replaceChildren(img);
+  quadro.replaceChildren(img, figura(angulo, 'foto-selo'));
 }
 
 function acertarFoto(div, foto) {

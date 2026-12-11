@@ -359,6 +359,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
 .foto.salva { border-color: #3d6b3a; }
 
 .foto-quadro {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -374,8 +375,36 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
   object-fit: cover;
 }
 
-.foto-vazia { font-size: 44px; opacity: .3; }
-.foto-vazia.pequena { padding: 6px; font-size: 12px; opacity: .7; overflow-wrap: anywhere; text-align: center; }
+/* Sem foto: o bonequinho do ângulo grande no meio, como guia da pose. */
+.foto-vazia {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--ouro);
+  opacity: .45;
+}
+
+.foto-vazia svg { width: auto; height: 76%; }
+
+/* Com foto: o bonequinho pequeno no canto, para saber de que ângulo é. */
+.foto-selo {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 30px;
+  height: 46px;
+  padding: 3px;
+  color: var(--ouro);
+  background: rgba(18, 9, 4, .75);
+  border: 1px solid var(--ouro-escuro);
+  border-radius: 6px;
+}
+
+.foto-selo svg { display: block; width: 100%; height: 100%; }
+
+.foto-texto { padding: 6px; font-size: 12px; opacity: .7; overflow-wrap: anywhere; text-align: center; }
 
 .foto-nome {
   margin: 0;
