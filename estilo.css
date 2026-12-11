@@ -121,6 +121,37 @@ input[type="text"], input[type="url"], input[type="password"], textarea, select 
 
 textarea { resize: vertical; }
 
+/* Sanfona (a história): fechada mostra só o título e quantas palavras tem. */
+.sanfona {
+  margin-top: 12px;
+  border: 1px solid var(--borda);
+  border-radius: 10px;
+}
+
+.sanfona > summary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 48px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.sanfona > summary::-webkit-details-marker { display: none; }
+
+.sanfona > summary::before {
+  content: '▸';
+  color: var(--ouro);
+  transition: transform .2s;
+}
+
+.sanfona[open] > summary::before { transform: rotate(90deg); }
+.sanfona-titulo { color: var(--ouro); font-weight: 700; }
+.sanfona-resumo { margin-left: auto; color: var(--apagado); font-size: 13px; }
+.sanfona-resumo.vazia { color: #ff8b78; }
+.sanfona > .campo { margin: 0; padding: 0 12px 12px; }
+
 input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
 
 .com-voz {
@@ -442,6 +473,36 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
 
 .foto-estado.bom { color: var(--verde); }
 .foto-estado.erro { color: #ff8b78; }
+.foto-estado.local { color: var(--ouro); }
+
+/* Foto tirada que ainda espera você conferir: borda dourada e os botões Enviar e Excluir. */
+.foto.local { border-color: var(--ouro); }
+
+.foto-revisao {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.foto-revisao[hidden], .botao[hidden] { display: none; }
+.foto-revisao .botao { min-height: 44px; padding: 6px 8px; font-size: 15px; }
+
+/* Foto grande para conferir (toque para fechar). */
+.ver-foto {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(0, 0, 0, .92);
+}
+
+.ver-foto img { max-width: 100%; max-height: calc(100% - 40px); object-fit: contain; }
+.ver-foto p { margin: 10px 0 0; color: var(--apagado); font-size: 14px; }
 
 /* ------------------------------------------------------------ gravador (tela cheia) */
 

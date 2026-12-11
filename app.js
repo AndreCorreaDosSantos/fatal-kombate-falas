@@ -294,8 +294,18 @@ function desenharCampos() {
   const p = atual();
   $('nome').value = p.nome;
   $('historia').value = p.historia;
+  $('sanfona-historia').open = false; // a história começa sempre fechada (ao abrir o app e ao trocar de personagem)
+  desenharResumoHistoria();
   $('extra').value = p.extra || '';
   desenharSlug();
+}
+
+function desenharResumoHistoria() {
+  const texto = atual().historia.trim();
+  const palavras = texto ? texto.split(/\s+/).length : 0;
+  const r = $('resumo-historia');
+  r.textContent = palavras ? `${palavras} palavra${palavras > 1 ? 's' : ''}` : 'vazia: toque para contar';
+  r.classList.toggle('vazia', !palavras);
 }
 
 function desenharSlug() {
@@ -425,7 +435,11 @@ function desenharFotos() {
         el('button', { class: 'botao secundario', 'data-acao': 'galeria' }, '🖼 Galeria')),
       el('div', { class: 'foto-barra', hidden: true }, el('div')),
       el('p', { class: 'foto-info' }),
-      el('p', { class: 'foto-estado' }));
+      el('p', { class: 'foto-estado' }),
+      // Foto que ainda não foi para o Drive: você confere e manda, ou exclui.
+      el('div', { class: 'foto-revisao', hidden: true },
+        el('button', { class: 'botao', 'data-acao': 'enviar' }, '☁ Enviar'),
+        el('button', { class: 'botao perigo', 'data-acao': 'excluir' }, '🗑 Excluir')));
     grade.append(div);
     acertarFoto(div, p.fotos[a.id]);
     mostrarFoto(div, p, a.id);
@@ -462,10 +476,17 @@ function acertarFoto(div, foto) {
   const est = div.querySelector('.foto-estado');
   const info = div.querySelector('.foto-info');
   const barra = div.querySelector('.foto-barra');
+  const revisao = div.querySelector('.foto-revisao');
+  const btEnviar = revisao.querySelector('[data-acao="enviar"]');
   div.classList.toggle('salva', !!foto && foto.estado === 'salva');
+  div.classList.toggle('local', !!foto && foto.estado === 'local');
   est.className = 'foto-estado';
   delete est.dataset.acao;
   barra.hidden = true;
+  // Excluir só antes de ir para o Drive (no celular, esperando ou com erro); Enviar quando ainda não pediu.
+  revisao.hidden = !foto || !foto.arquivo || !['local', 'pendente', 'erro'].includes(foto.estado);
+  btEnviar.hidden = !foto || foto.estado === 'pendente';
+  btEnviar.textContent = foto && foto.estado === 'erro' ? '☁ Enviar de novo' : '☁ Enviar';
   if (!foto || !foto.arquivo) {
     est.textContent = 'Sem foto';
     info.textContent = '';
@@ -484,11 +505,58 @@ function acertarFoto(div, foto) {
     barra.firstChild.style.width = (foto.progresso || 0) + '%';
   } else if (foto.estado === 'erro') {
     est.classList.add('erro');
-    est.dataset.acao = 'reenviar';
-    est.textContent = '⚠ Não foi para o Drive: ' + (foto.erro || '') + ' Toque aqui para tentar de novo.';
+    est.textContent = '⚠ Não foi para o Drive: ' + (foto.erro || '');
+  } else if (foto.estado === 'local') {
+    est.classList.add('local');
+    est.textContent = '📱 Só no celular. Confira (toque na foto para ver grande) e toque em Enviar.';
   } else {
-    est.textContent = '⏳ Esperando para ir ao Drive';
+    est.textContent = estado.ajustes.ponte ? '⏳ Esperando para ir ao Drive' : '⏳ Esperando: falta a ponte nos Ajustes';
   }
+}
+
+// Foto grande na tela, para ver se ficou boa antes de mandar. Toque para fechar.
+function verFoto(p, angulo) {
+  const url = urlsFotos.get(chaveFoto(p.id, angulo));
+  if (!url) return false;
+  const a = ANGULOS.find((x) => x.id === angulo);
+  const tela = el('div', { class: 'ver-foto', role: 'dialog', 'aria-label': 'Foto: ' + a.nome },
+    el('img', { src: url, alt: 'Foto: ' + a.nome }),
+    el('p', {}, `${a.nome} · toque para fechar`));
+  tela.onclick = () => tela.remove();
+  document.body.append(tela);
+  return true;
+}
+
+function enviarFoto(p, angulo) {
+  const foto = p.fotos[angulo];
+  if (!foto || (foto.estado !== 'local' && foto.estado !== 'erro')) return;
+  foto.estado = 'pendente';
+  foto.erro = '';
+  guardar(true);
+  redesenharFoto(p, angulo);
+  desenharRodape();
+  if (!estado.ajustes.ponte) avisar('Ponha o link da ponte nos Ajustes: a foto vai assim que a ponte estiver lá.', true);
+  enviarFotos();
+}
+
+async function excluirFoto(p, angulo) {
+  const foto = p.fotos[angulo];
+  if (!foto || !['local', 'pendente', 'erro'].includes(foto.estado)) return;
+  const a = ANGULOS.find((x) => x.id === angulo);
+  const pergunta = foto.anterior
+    ? `Excluir esta foto (${a.nome})? Ela não foi para o Drive; a que já estava lá continua.`
+    : `Excluir esta foto (${a.nome})? Ela ainda não foi para o Drive e vai se perder.`;
+  if (!confirm(pergunta)) return;
+  if (p.fotos[angulo] !== foto) return; // mudou enquanto a pergunta estava aberta
+  const chave = chaveFoto(p.id, angulo);
+  await apagarAudio(chave).catch(() => {});
+  if (urlsFotos.has(chave)) { URL.revokeObjectURL(urlsFotos.get(chave)); urlsFotos.delete(chave); }
+  // Se a foto de antes já estava no Drive, o quadro volta a mostrar essa (sem a imagem, que não fica no celular).
+  if (foto.anterior) p.fotos[angulo] = foto.anterior;
+  else delete p.fotos[angulo];
+  guardar(true);
+  if (p.id === estado.atual) { desenharFotos(); desenharSlug(); }
+  desenharRodape();
 }
 
 function redesenharFoto(p, angulo) {
@@ -522,16 +590,23 @@ async function receberFoto(pid, angulo, arquivo) {
   const tipo = arquivo.type || TIPO_DA_EXTENSAO[ext];
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   try {
-    // Guarda uma cópia no celular: a foto vai para o Drive mesmo se a internet cair ou o app fechar.
+    // Guarda uma cópia no celular: a foto espera você conferir e, depois do Enviar, vai para o Drive mesmo se a
+    // internet cair ou o app fechar.
     await guardarAudio(chaveFoto(p.id, angulo), { blob: arquivo, tipo, versao });
   } catch (x) {
     avisar('Não deu para guardar a foto no celular (falta espaço?): ' + ((x && x.message) || x), true);
     return;
   }
+  // A que já estava no Drive fica anotada: se excluir a nova, o quadro volta a dizer que tem foto lá.
+  const noDrive = foto.estado === 'salva' ? foto : foto.anterior;
   p.fotos[angulo] = {
-    arquivo: `${p.slug}_${angulo}.${ext}`, tipo, tamanho: arquivo.size, versao, estado: 'pendente',
+    arquivo: `${p.slug}_${angulo}.${ext}`, tipo, tamanho: arquivo.size, versao, estado: 'local',
     erro: '', progresso: 0, sessao: '', sessaoVersao: 0, url: '', largura: 0, altura: 0,
   };
+  if (noDrive) {
+    const { anterior: _velha, ...dela } = noDrive;
+    p.fotos[angulo].anterior = { ...dela, estado: 'salva', sessao: '', progresso: 0 };
+  }
   guardar(true);
   if (p.id === estado.atual) {
     const div = document.querySelector(`.foto[data-a="${angulo}"]`);
@@ -539,7 +614,6 @@ async function receberFoto(pid, angulo, arquivo) {
     desenharSlug();
   }
   desenharRodape();
-  enviarFotos();
 }
 
 function desenharRodape() {
@@ -549,14 +623,21 @@ function desenharRodape() {
   if (p.pasta) link.href = p.pasta;
   let n = 0;
   let nf = 0;
+  let nl = 0;
   for (const q of Object.values(estado.personagens)) {
     for (const m of MOMENTOS) for (const f of q.falas[m.id] || []) if (f.estado === 'pendente' || f.estado === 'erro') n++;
-    for (const f of Object.values(q.fotos || {})) if (f.estado === 'pendente' || f.estado === 'erro' || f.estado === 'enviando') nf++;
+    for (const f of Object.values(q.fotos || {})) {
+      if (f.estado === 'pendente' || f.estado === 'erro' || f.estado === 'enviando') nf++;
+      else if (f.estado === 'local') nl++;
+    }
   }
   const coisas = [n ? `${n} áudio(s)` : '', nf ? `${nf} foto(s)` : ''].filter(Boolean).join(' e ');
   const pend = $('pendentes');
-  pend.textContent = coisas ? `${coisas} esperando para ir ao Drive. Toque aqui para enviar agora.` : 'Tudo que foi gravado já está no Drive.';
-  pend.classList.toggle('erro', !!coisas);
+  const partes = [];
+  if (coisas) partes.push(`${coisas} esperando para ir ao Drive. Toque aqui para enviar agora.`);
+  if (nl) partes.push(`${nl} foto(s) só no celular: confira e toque em ☁ Enviar.`);
+  pend.textContent = partes.length ? partes.join(' ') : 'Tudo que foi gravado já está no Drive.';
+  pend.classList.toggle('erro', partes.length > 0);
   pend.dataset.acao = coisas ? 'reenviar' : '';
 }
 
@@ -575,7 +656,12 @@ function avisar(texto, erro) {
 function checarPersonagem() {
   const p = atual();
   if (!p.nome.trim()) { avisar('Ponha o nome do personagem.', true); $('nome').focus(); return null; }
-  if (!p.historia.trim()) { avisar('Conte a história dele (pode falar no 🎤).', true); $('historia').focus(); return null; }
+  if (!p.historia.trim()) {
+    avisar('Conte a história dele (pode falar no 🎤).', true);
+    $('sanfona-historia').open = true;
+    $('historia').focus();
+    return null;
+  }
   return p;
 }
 
@@ -800,6 +886,7 @@ async function enviarFotos() {
           const foto = (p.fotos || {})[a.id];
           if (!foto || (foto.estado !== 'pendente' && foto.estado !== 'erro')) continue;
           const dados = await lerAudio(chaveFoto(p.id, a.id)).catch(() => null);
+          if (p.fotos[a.id] !== foto || foto.estado === 'local') continue; // excluiu ou trocou enquanto lia
           if (!dados) { foto.estado = 'erro'; foto.erro = 'a foto sumiu do celular, tire de novo.'; redesenharFoto(p, a.id); continue; }
           algum = true;
           foto.estado = 'enviando';
@@ -809,8 +896,14 @@ async function enviarFotos() {
           desenharRodape();
           try {
             await mandarFoto(p, a.id, foto, dados);
-            // Tirou outra foto enquanto esta subia: manda a nova na próxima volta.
-            foto.estado = p.fotos[a.id] === foto && foto.versao === dados.versao ? 'salva' : 'pendente';
+            foto.estado = 'salva';
+            delete foto.anterior;
+            // Tirou outra foto enquanto esta subia: a nova espera você mandar, e esta fica anotada como a do Drive.
+            const agora = p.fotos[a.id];
+            if (agora && agora !== foto && agora.estado !== 'salva') {
+              const { anterior: _velha, ...dela } = foto;
+              agora.anterior = { ...dela, sessao: '', progresso: 0 };
+            }
           } catch (x) {
             foto.estado = 'erro';
             foto.erro = x.message;
@@ -1091,7 +1184,7 @@ function ligar() {
       q.textContent = `${m.quando} · ${m.dica} · arquivos ${p.slug || '…'}_${m.id}_N`;
     });
   });
-  $('historia').addEventListener('input', (e) => { atual().historia = e.target.value; guardar(); });
+  $('historia').addEventListener('input', (e) => { atual().historia = e.target.value; guardar(); desenharResumoHistoria(); });
   $('extra').addEventListener('input', (e) => { atual().extra = e.target.value; guardar(); });
 
   document.querySelectorAll('.mic').forEach((b) => { b.onclick = () => ditar(b); });
@@ -1116,9 +1209,13 @@ function ligar() {
       entrada.dataset.angulo = angulo;
       entrada.dataset.pid = p.id;
       entrada.click();
-    } else if (acao === 'reenviar') {
-      enviarFotos();
+    } else if (acao === 'enviar') {
+      enviarFoto(p, angulo);
+    } else if (acao === 'excluir') {
+      excluirFoto(p, angulo);
     } else if (acao === 'abrir') {
+      // Foto que está no celular: abre grande para conferir. Só no Drive: abre lá.
+      if (verFoto(p, angulo)) return;
       const f = p.fotos[angulo];
       if (f && f.estado === 'salva' && f.url) window.open(f.url, '_blank', 'noopener');
     }

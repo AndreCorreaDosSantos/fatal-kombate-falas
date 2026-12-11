@@ -78,6 +78,7 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
 
 - **Nome e história:** toque no 🎤 ao lado do campo, fale e toque no ■ para terminar. O texto entra no campo
   (o microfone do teclado do celular também funciona). Conte manias, trabalho, bordões, time, bebida, apelidos.
+  A **História** fica fechada (mostra só quantas palavras tem): toque nela para abrir.
 - **Pedido extra** (opcional): "mais curtas", "fala do cachorro dele", "ele gagueja"…
 - Escolha **Grok** ou **Claude** e toque em **Gerar falas**. Cada fala mostra de qual IA veio, para comparar.
 - Em cada momento:
@@ -91,9 +92,10 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
 - Sem internet, o áudio fica guardado no celular e vai para o Drive quando a internet voltar
   (ou quando você tocar no aviso de "esperando para ir ao Drive").
 - **Fotos** (antes do Início): em cada ângulo, **📷 Câmera** abre a câmera do celular e **🖼 Galeria** escolhe uma foto
-  já tirada. Se a câmera que abre não estiver em 200 MP, tire no app Câmera normal e use a Galeria. O cartão mostra
-  o tamanho (ex.: 16320 × 12240, 200 MP) e o andamento do envio; tirar de novo troca a foto (a velha vai para a lixeira
-  do Drive). Deixe o app aberto enquanto envia; se fechar ou cair a internet, ele continua de onde parou. Prefira Wi-Fi.
+  já tirada. Se a câmera que abre não estiver em 200 MP, tire no app Câmera normal e use a Galeria. A foto fica
+  **só no celular** até você conferir (toque nela para ver grande) e tocar em **☁ Enviar**; se não ficou boa,
+  **🗑 Excluir** (ou tire de novo). O cartão mostra o tamanho (ex.: 16320 × 12240, 200 MP) e o andamento do envio;
+  mandar outra por cima troca a foto (a velha vai para a lixeira do Drive). Deixe o app aberto enquanto envia; se fechar ou cair a internet, ele continua de onde parou. Prefira Wi-Fi.
   Para o modelo 3D: corpo inteiro, câmera na altura do peito, mesma distância, fundo liso, boa luz e a mesma pose.
 - Ajustes (⚙): modelo do Grok, capricho da IA, quantas falas por momento e o filtro de ruído do celular
   (ligado é melhor em bar barulhento; desligado guarda a voz mais crua).
