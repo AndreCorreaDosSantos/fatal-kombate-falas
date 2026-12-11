@@ -95,6 +95,8 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   sozinho quando der: tenta de novo de tempos em tempos (de 15 s até 5 min), na hora em que a
   internet volta e quando você abre o app. O aviso lá embaixo mostra, por personagem, o que está
   esperando; tocar nele tenta na hora. Com o app fechado nada sobe: abra o app com internet.
+- **+ Novo** cria outro personagem e **🗑 Apagar** (ao lado) tira do app o que está na tela, por exemplo um
+  criado por engano. Antes de apagar ele avisa o que ainda não foi para o Drive; o que já está no Drive fica lá.
 - **Fotos** (antes do Início): em cada ângulo, **📷 Câmera** abre a câmera do celular e **🖼 Galeria** escolhe uma foto
   já tirada. Se a câmera que abre não estiver em 200 MP, tire no app Câmera normal e use a Galeria. A foto fica
   **só no celular** até você conferir (toque nela para ver grande) e tocar em **☁ Enviar**; se não ficou boa,

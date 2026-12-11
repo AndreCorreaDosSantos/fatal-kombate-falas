@@ -1,6 +1,6 @@
 // Guarda o app no celular para abrir mesmo sem internet. Tenta a versão nova primeiro, mas com internet
 // fraca não espera mais que 3 s: abre a que está guardada (e a nova chega para a próxima vez).
-const CACHE = 'fk-falas-v5';
+const CACHE = 'fk-falas-v6';
 const ARQUIVOS = [
   './', './index.html', './estilo.css', './app.js', './manifest.webmanifest',
   './icones/icone-192.png', './icones/icone-512.png', './icones/icone-mascara-512.png',

@@ -1292,14 +1292,25 @@ function ligar() {
     $('status-gerar').textContent = '';
     $('nome').focus();
   };
+  // Apagar o personagem do app (feito por engano, ou que não vai mais ser usado). O que já foi para o Drive fica lá.
   $('bt-apagar-personagem').onclick = async () => {
     const p = atual();
+    const nome = p.nome.trim() || '(sem nome)';
     const falas = MOMENTOS.flatMap((m) => p.falas[m.id] || []);
-    const presas = falas.filter((f) => f.estado === 'pendente' || f.estado === 'erro').length;
-    const fotosPresas = Object.values(p.fotos || {}).filter((f) => f.estado !== 'salva').length;
-    let pergunta = `Tirar "${p.nome || '(sem nome)'}" deste celular? O que já está no Drive continua lá.`;
-    if (presas) pergunta += `\n\nATENÇÃO: ${presas} áudio(s) ainda não foram para o Drive e vão se perder.`;
-    if (fotosPresas) pergunta += `\n\nATENÇÃO: ${fotosPresas} foto(s) ainda não foram para o Drive e vão se perder.`;
+    const fotos = Object.values(p.fotos || {});
+    const presas = falas.filter((f) => ['pendente', 'erro', 'enviando'].includes(f.estado)).length;
+    const fotosPresas = fotos.filter((f) => f.estado !== 'salva').length;
+    const noDrive = falas.filter((f) => f.estado === 'salva').length + fotos.filter((f) => f.estado === 'salva').length;
+    const vazio = !p.nome.trim() && !(p.historia || '').trim() && !falas.length && !fotos.length;
+    let pergunta;
+    if (vazio) {
+      pergunta = 'Apagar este personagem vazio?';
+    } else {
+      pergunta = `Apagar "${nome}" do app? O texto das falas e a história somem deste celular.`;
+      if (presas) pergunta += `\n\nATENÇÃO: ${presas} áudio(s) ainda NÃO foram para o Drive e vão se perder.`;
+      if (fotosPresas) pergunta += `\n\nATENÇÃO: ${fotosPresas} foto(s) ainda NÃO foram para o Drive e vão se perder.`;
+      if (noDrive) pergunta += `\n\n${noDrive} áudio(s)/foto(s) que já estão no Drive continuam lá (para tirar de lá também, use antes o 🗑 de cada um).`;
+    }
     if (!confirm(pergunta)) return;
     for (const f of falas) await apagarAudio(f.id).catch(() => {});
     for (const a of ANGULOS) await apagarAudio(chaveFoto(p.id, a.id)).catch(() => {});
@@ -1308,6 +1319,7 @@ function ligar() {
     estado.atual = ids.length ? ids[0] : novoPersonagem(estado).id;
     guardar(true);
     desenharTudo();
+    avisar(vazio ? 'Personagem apagado.' : `"${nome}" foi apagado do app.`);
   };
 
   $('nome').addEventListener('input', (e) => {
