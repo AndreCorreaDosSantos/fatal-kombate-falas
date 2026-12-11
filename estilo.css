@@ -319,7 +319,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
   color: #ff8b78;
 }
 
-.fala .acoes .ouvir, .fala .acoes .tirar {
+.fala .acoes .ouvir, .fala .acoes .tirar, .fala .acoes .apagar-drive {
   width: 48px;
   min-height: 44px;
   border: 1px solid var(--borda);

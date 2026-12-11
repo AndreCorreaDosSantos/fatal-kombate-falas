@@ -6,7 +6,8 @@
  *   - pede as falas para a IA (Grok, da xAI, ou Claude, da Anthropic);
  *   - transcreve o ditado (Whisper, no Groq: outra empresa, com "q");
  *   - salva os áudios no seu Google Drive, em "Fatal Kombate - Falas/<Personagem>/";
- *   - recebe as fotos do lutador (frente, esquerda, direita e trás) em "<Personagem>/Fotos/".
+ *   - recebe as fotos do lutador (frente, esquerda, direita e trás) em "<Personagem>/Fotos/";
+ *   - tira do Drive o áudio ou a foto que você mandar apagar no app (vai para a lixeira do Drive).
  *
  * Propriedades do script (Configurações do projeto > Propriedades do script):
  *   SENHA          a senha que você digita no app (obrigatória)
@@ -20,7 +21,7 @@
  * (assim o link continua o mesmo).
  */
 
-var VERSAO = 3;
+var VERSAO = 4;
 var PASTA_RAIZ_NOME = 'Fatal Kombate - Falas';
 var PASTA_FOTOS_NOME = 'Fotos';
 var MOMENTOS = ['inicio', 'acerta', 'especial', 'apanha', 'arremessado', 'vitoria', 'derrota'];
@@ -90,6 +91,7 @@ function doPost(e) {
       case 'fotoIniciar': return saida(fotoIniciar(req, props));
       case 'fotoParte': return saida(fotoParte(req));
       case 'fotoPronta': return saida(fotoPronta(req, props));
+      case 'apagar': return saida(apagar(req, props));
       default: return saida({ ok: false, erro: 'Ação desconhecida: ' + req.acao });
     }
   } catch (x) {
@@ -565,4 +567,48 @@ function fotoPronta(req, props) {
     if (v.getId() !== id) v.setTrashed(true);
   }
   return { ok: true, arquivo: f.getName(), url: f.getUrl(), pasta: pastas.pasta.getUrl(), fotos: pastas.fotos.getUrl() };
+}
+
+
+// ---------------------------------------------------------------- apagar do Drive
+//
+// O app pede para tirar do Drive um áudio ou uma foto. Vai para a LIXEIRA do Drive (dá para recuperar por
+// 30 dias; nunca apaga de vez) e só mexe na pasta do personagem (áudio) ou na subpasta Fotos dele (foto),
+// pelo nome exato do arquivo. O resumo "<slug>_falas.txt" nunca é apagado.
+
+function apagar(req, props) {
+  var tipo = String(req.tipo || '');
+  var slug, arquivo, pasta;
+  if (tipo === 'foto') {
+    var n = nomeDaFoto(req);
+    slug = n.slug;
+    arquivo = n.arquivo;
+    pasta = pastasDoPersonagem(props, slug, n.personagem).fotos;
+  } else if (tipo === 'audio') {
+    slug = String(req.slug || '');
+    arquivo = String(req.arquivo || '');
+    if (!/^[a-z0-9_]+$/.test(slug)) throw new Error('Nome de arquivo do personagem inválido: ' + slug);
+    var certo = new RegExp('^' + slug + '_(' + MOMENTOS.join('|') + ')_[0-9]+\\.(webm|ogg|m4a|mp4|wav|mp3)$');
+    if (!certo.test(arquivo)) throw new Error('Nome de arquivo inválido: ' + arquivo);
+    var trava = LockService.getScriptLock();
+    trava.waitLock(30000);
+    try {
+      pasta = pastaDoPersonagem(props, slug, String(req.personagem || slug).trim());
+    } finally {
+      trava.releaseLock();
+    }
+  } else {
+    throw new Error('Não sei apagar isso: ' + tipo);
+  }
+  var apagados = 0;
+  var achados = pasta.getFilesByName(arquivo);
+  while (achados.hasNext()) {
+    var f = achados.next();
+    if (f.isTrashed()) continue;
+    f.setTrashed(true);
+    apagados++;
+  }
+  // Áudio: o resumo da pasta é reescrito sem ele (o app manda o resumo novo).
+  if (tipo === 'audio' && req.resumo) escreverResumo(pasta, slug, String(req.resumo));
+  return { ok: true, arquivo: arquivo, apagados: apagados };
 }

@@ -36,7 +36,8 @@ um script do Google Apps Script que fica **na sua conta Google**:
 - salva os áudios no seu Drive em `Fatal Kombate - Falas/<Personagem>/`, junto com um `<nome>_falas.txt`
   que lista a história e o texto de cada áudio;
 - abre no Drive um envio em partes para cada foto. Uma foto de 200 MP passa de 30 MB, grande demais para um pedido só
-  ao Apps Script: o celular manda a foto direto para o Drive ou, se o navegador não deixar, em pedaços de 4 MB pela ponte.
+  ao Apps Script: o celular manda a foto direto para o Drive ou, se o navegador não deixar, em pedaços de 4 MB pela ponte;
+- tira do Drive o áudio ou a foto que você apagar no app (🗑): vai para a lixeira do Drive, que guarda por 30 dias.
 
 O celular só sabe o link da ponte e a senha que você escolher.
 
@@ -88,13 +89,14 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   - dá para editar o texto de qualquer fala tocando nele.
 - **● Gravar** abre a tela de gravação com a fala em letra grande para o amigo ler. Toque em **PARAR** quando
   ele terminar. O áudio vai sozinho para o Drive (☁ No Drive: …). **▶** ouve de novo, **● Regravar** grava por cima
-  (o áudio velho vai para a lixeira do Drive, que guarda por 30 dias), **✕** tira a fala da lista (no Drive ela fica).
+  (o áudio velho vai para a lixeira do Drive, que guarda por 30 dias), **🗑** apaga o áudio do Drive (vai para a lixeira de
+  lá; a fala fica na lista, sem áudio, para gravar de novo), **✕** tira a fala da lista (no Drive ela fica).
 - Sem internet, o áudio fica guardado no celular e vai para o Drive quando a internet voltar
   (ou quando você tocar no aviso de "esperando para ir ao Drive").
 - **Fotos** (antes do Início): em cada ângulo, **📷 Câmera** abre a câmera do celular e **🖼 Galeria** escolhe uma foto
   já tirada. Se a câmera que abre não estiver em 200 MP, tire no app Câmera normal e use a Galeria. A foto fica
   **só no celular** até você conferir (toque nela para ver grande) e tocar em **☁ Enviar**; se não ficou boa,
-  **🗑 Excluir** (ou tire de novo). O cartão mostra o tamanho (ex.: 16320 × 12240, 200 MP) e o andamento do envio;
+  **🗑 Excluir** (ou tire de novo). Foto que já está no Drive tem **🗑 Apagar do Drive** (vai para a lixeira de lá). O cartão mostra o tamanho (ex.: 16320 × 12240, 200 MP) e o andamento do envio;
   mandar outra por cima troca a foto (a velha vai para a lixeira do Drive). Deixe o app aberto enquanto envia; se fechar ou cair a internet, ele continua de onde parou. Prefira Wi-Fi.
   Para o modelo 3D: corpo inteiro, câmera na altura do peito, mesma distância, fundo liso, boa luz e a mesma pose.
 - Ajustes (⚙): modelo do Grok, capricho da IA, quantas falas por momento e o filtro de ruído do celular

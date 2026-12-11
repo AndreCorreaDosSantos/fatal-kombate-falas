@@ -20,7 +20,7 @@ const ANGULOS = [
   { id: 'tras', nome: 'Trás', dica: 'De costas para a câmera' },
 ];
 const PEDACO_FOTO = 4 * 1024 * 1024; // pedaço que vai pela ponte quando o envio direto ao Drive não dá
-const VERSAO_PONTE = 3; // a ponte que tem as fotos e as falas do especial
+const VERSAO_PONTE = 4; // a ponte que tem as fotos, as falas do especial e o apagar do Drive
 const CHAVE = 'fk-falas-v1';
 const PASTA_RAIZ = 'Fatal Kombate - Falas';
 const ESPERA = ['Chamando o garçom…', 'Servindo a 1ª dose…', 'Enchendo o copinho…', 'Pedindo a saideira…', 'VIRA! VIRA! VIRA!'];
@@ -351,6 +351,7 @@ function elFala(f) {
     el('div', { class: 'acoes' },
       el('button', { class: 'gravar', 'data-acao': 'gravar' }),
       el('button', { class: 'ouvir', 'data-acao': 'ouvir', 'aria-label': 'Ouvir' }, '▶'),
+      el('button', { class: 'apagar-drive', 'data-acao': 'apagar-drive', 'aria-label': 'Apagar do Drive', title: 'Apagar do Drive' }, '🗑'),
       el('button', { class: 'tirar', 'data-acao': 'tirar', 'aria-label': 'Tirar da lista' }, '✕')),
     el('div', { class: 'estado' }));
   acertarFala(div, f);
@@ -361,6 +362,7 @@ function acertarFala(div, f) {
   div.classList.toggle('salva', f.estado === 'salva');
   div.querySelector('.gravar').textContent = f.n ? '● Regravar' : '● Gravar';
   div.querySelector('.ouvir').hidden = !f.n;
+  div.querySelector('.apagar-drive').hidden = f.estado !== 'salva'; // só o que já está no Drive
   const est = div.querySelector('.estado');
   est.replaceChildren();
   est.className = 'estado';
@@ -439,7 +441,8 @@ function desenharFotos() {
       // Foto que ainda não foi para o Drive: você confere e manda, ou exclui.
       el('div', { class: 'foto-revisao', hidden: true },
         el('button', { class: 'botao', 'data-acao': 'enviar' }, '☁ Enviar'),
-        el('button', { class: 'botao perigo', 'data-acao': 'excluir' }, '🗑 Excluir')));
+        el('button', { class: 'botao perigo', 'data-acao': 'excluir' }, '🗑 Excluir'),
+        el('button', { class: 'botao perigo', 'data-acao': 'apagar-drive' }, '🗑 Apagar do Drive')));
     grade.append(div);
     acertarFoto(div, p.fotos[a.id]);
     mostrarFoto(div, p, a.id);
@@ -483,9 +486,13 @@ function acertarFoto(div, foto) {
   est.className = 'foto-estado';
   delete est.dataset.acao;
   barra.hidden = true;
-  // Excluir só antes de ir para o Drive (no celular, esperando ou com erro); Enviar quando ainda não pediu.
-  revisao.hidden = !foto || !foto.arquivo || !['local', 'pendente', 'erro'].includes(foto.estado);
-  btEnviar.hidden = !foto || foto.estado === 'pendente';
+  // Excluir só antes de ir para o Drive (no celular, esperando ou com erro); Enviar quando ainda não pediu;
+  // Apagar do Drive quando já está lá.
+  const est0 = foto && foto.arquivo ? foto.estado : '';
+  revisao.hidden = !['local', 'pendente', 'erro', 'salva'].includes(est0);
+  btEnviar.hidden = !['local', 'erro'].includes(est0);
+  revisao.querySelector('[data-acao="excluir"]').hidden = !['local', 'pendente', 'erro'].includes(est0);
+  revisao.querySelector('[data-acao="apagar-drive"]').hidden = est0 !== 'salva';
   btEnviar.textContent = foto && foto.estado === 'erro' ? '☁ Enviar de novo' : '☁ Enviar';
   if (!foto || !foto.arquivo) {
     est.textContent = 'Sem foto';
@@ -537,6 +544,35 @@ function enviarFoto(p, angulo) {
   desenharRodape();
   if (!estado.ajustes.ponte) avisar('Ponha o link da ponte nos Ajustes: a foto vai assim que a ponte estiver lá.', true);
   enviarFotos();
+}
+
+// Tira a foto do Drive (vai para a lixeira de lá, que guarda por 30 dias) e deste celular.
+async function apagarFotoDoDrive(p, angulo, botao) {
+  const foto = p.fotos[angulo];
+  if (!foto || foto.estado !== 'salva') return;
+  if (!estado.ajustes.ponte) { avisar('Para apagar do Drive, ponha a ponte nos Ajustes.', true); return; }
+  const a = ANGULOS.find((x) => x.id === angulo);
+  if (!confirm(`Apagar a foto ${foto.arquivo} (${a.nome}) do Drive?\n\nEla vai para a lixeira do Drive (dá para recuperar por 30 dias) e sai deste celular.`)) return;
+  botao.disabled = true;
+  try {
+    const r = await ponte('apagar', {
+      tipo: 'foto', personagem: p.nome.trim() || p.slug, slug: p.slug, angulo, arquivo: foto.arquivo,
+    });
+    if (p.fotos[angulo] === foto) {
+      const chave = chaveFoto(p.id, angulo);
+      await apagarAudio(chave).catch(() => {});
+      if (urlsFotos.has(chave)) { URL.revokeObjectURL(urlsFotos.get(chave)); urlsFotos.delete(chave); }
+      delete p.fotos[angulo];
+      guardar(true);
+      if (p.id === estado.atual) { desenharFotos(); desenharSlug(); }
+      desenharRodape();
+    }
+    avisar(r.apagados ? `${r.arquivo} saiu do Drive (está na lixeira de lá).` : `${r.arquivo} já não estava no Drive.`);
+  } catch (x) {
+    avisar('Não deu para apagar do Drive: ' + x.message, true);
+  } finally {
+    botao.disabled = false;
+  }
 }
 
 async function excluirFoto(p, angulo) {
@@ -800,9 +836,39 @@ async function gravarFala(id) {
   };
 }
 
+// Tira o áudio do Drive (vai para a lixeira de lá, que guarda por 30 dias). A fala continua na lista, sem
+// áudio, para gravar de novo se quiser; a próxima gravação ganha outro número.
+async function apagarFalaDoDrive(p, m, f, botao) {
+  if (f.estado !== 'salva' || !f.arquivo) return;
+  if (!estado.ajustes.ponte) { avisar('Para apagar do Drive, ponha a ponte nos Ajustes.', true); return; }
+  if (!confirm(`Apagar ${f.arquivo} do Drive?\n\nEle vai para a lixeira do Drive (dá para recuperar por 30 dias) e sai deste celular. A fala continua na lista, sem áudio, para gravar de novo se quiser.`)) return;
+  botao.disabled = true;
+  try {
+    const r = await ponte('apagar', {
+      tipo: 'audio', personagem: p.nome.trim() || p.slug, slug: p.slug, arquivo: f.arquivo, resumo: resumo(p, f.id),
+    });
+    await apagarAudio(f.id).catch(() => {});
+    f.n = null;
+    f.arquivo = '';
+    f.url = '';
+    f.erro = '';
+    f.estado = 'nova';
+    guardar(true);
+    redesenharFala(f);
+    desenharSlug();
+    desenharRodape();
+    avisar(r.apagados ? `${r.arquivo} saiu do Drive (está na lixeira de lá).` : `${r.arquivo} já não estava no Drive.`);
+  } catch (x) {
+    avisar('Não deu para apagar do Drive: ' + x.message, true);
+  } finally {
+    botao.disabled = false;
+  }
+}
+
 // ------------------------------------------------------------------ mandar para o Drive
 
-function resumo(p) {
+// semAudio: id de uma fala que vai sair do Drive (o resumo já sai sem ela).
+function resumo(p, semAudio) {
   const agora = new Date().toLocaleString('pt-BR');
   const linhas = [
     `Fatal Kombate - falas de ${p.nome} (arquivos ${p.slug}_<momento>_<n>)`,
@@ -815,7 +881,7 @@ function resumo(p) {
     linhas.push('', `== ${m.nome} (${m.quando}) ==`);
     const falas = p.falas[m.id] || [];
     if (!falas.length) linhas.push('(nenhuma)');
-    for (const f of falas) linhas.push(`${f.n ? f.arquivo : '(sem áudio)'}  ${f.texto}`);
+    for (const f of falas) linhas.push(`${f.n && f.id !== semAudio ? f.arquivo : '(sem áudio)'}  ${f.texto}`);
   }
   return linhas.join('\n') + '\n';
 }
@@ -1107,7 +1173,8 @@ async function testarPonte() {
     st.textContent = `Ponte ok (versão ${r.versao}). ${ias.join(' · ')}. A pasta "${PASTA_RAIZ}" está no seu Drive.`;
     if ((r.versao || 0) < VERSAO_PONTE) {
       st.className = 'status erro';
-      st.textContent += ` Sem fotos nem falas do especial: ${PONTE_VELHA}`;
+      const falta = (r.versao || 0) < 3 ? 'fotos, falas do especial e apagar do Drive' : 'o apagar do Drive';
+      st.textContent += ` Sem ${falta}: ${PONTE_VELHA}`;
     }
   } catch (x) {
     st.className = 'status erro';
@@ -1213,6 +1280,8 @@ function ligar() {
       enviarFoto(p, angulo);
     } else if (acao === 'excluir') {
       excluirFoto(p, angulo);
+    } else if (acao === 'apagar-drive') {
+      apagarFotoDoDrive(p, angulo, alvo);
     } else if (acao === 'abrir') {
       // Foto que está no celular: abre grande para conferir. Só no Drive: abre lá.
       if (verFoto(p, angulo)) return;
@@ -1262,6 +1331,7 @@ function ligar() {
     const { f, lista, i } = achou;
     if (acao === 'gravar') return gravarFala(f.id);
     if (acao === 'reenviar') return enviarPendentes();
+    if (acao === 'apagar-drive') return apagarFalaDoDrive(p, achou.m, f, alvo);
     if (acao === 'ouvir') {
       const a = await lerAudio(f.id);
       if (!a) {

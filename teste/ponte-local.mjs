@@ -104,6 +104,7 @@ class ArquivoFalso {
   getUrl() { return 'file:///' + this.caminho.replace(/\\/g, '/'); }
   setDescription(d) { descricoes.set(this.caminho, d); return this; }
   setContent(t) { fs.writeFileSync(this.caminho, t); return this; }
+  isTrashed() { return !fs.existsSync(this.caminho); }
   setTrashed(sim) {
     if (!sim) return this;
     const lixeira = path.join(DRIVE, '_lixeira');
@@ -312,7 +313,7 @@ async function testar(audioDitado) {
   r = chamar({ acao: 'testar', senha: SENHA });
   ok(r.ok && fs.existsSync(path.join(DRIVE, 'Fatal Kombate - Falas')), 'testar cria a pasta raiz', JSON.stringify({ grok: r.grok, claude: r.claude, ditado: r.ditado }));
   ok(r.grok === propriedades.has('XAI_KEY') && r.claude === propriedades.has('ANTHROPIC_KEY') && r.ditado === propriedades.has('GROQ_KEY'), 'testar diz quais chaves a ponte tem');
-  ok(r.versao === 3, 'ponte na versão 3 (fotos e especial)');
+  ok(r.versao === 4, 'ponte na versão 4 (fotos, especial e apagar do Drive)');
   r = chamar({ acao: 'xyz', senha: SENHA });
   ok(!r.ok, 'ação desconhecida dá erro');
   r = chamar({ acao: 'gerar', senha: SENHA, nome: 'Tata', historia: '' });
@@ -444,6 +445,29 @@ async function testar(audioDitado) {
   ok(r.ok && r.expirou, 'foto: envio que expirou no Drive avisa');
   r = chamar({ acao: 'fotoParte', senha: SENHA, sessao: sessao1, tamanho: foto.length, inicio: foto.length - 2, dados: foto.subarray(0, 4).toString('base64') });
   ok(!r.ok, 'foto: pedaço que passa do tamanho é recusado');
+
+  // ---------------------------------------------------------------- apagar do Drive (vai para a lixeira)
+  const apagarBase = { acao: 'apagar', senha: SENHA, personagem: 'Tata', slug: 'tata' };
+  let lixo0 = naLixeira();
+  r = chamar(Object.assign({}, apagarBase, { tipo: 'audio', arquivo: 'tata_inicio_1.webm', resumo: 'resumo sem o inicio\n' }));
+  ok(r.ok && r.apagados === 1 && !fs.existsSync(path.join(pasta, 'tata_inicio_1.webm')) && naLixeira() === lixo0 + 1
+    && fs.readFileSync(path.join(pasta, 'tata_falas.txt'), 'utf8') === 'resumo sem o inicio\n', 'apagar: áudio vai para a lixeira e o resumo é reescrito', r.erro || '');
+  r = chamar(Object.assign({}, apagarBase, { tipo: 'audio', arquivo: 'tata_inicio_1.webm' }));
+  ok(r.ok && r.apagados === 0, 'apagar: áudio que já saiu do Drive não dá erro');
+  r = chamar(Object.assign({}, apagarBase, { tipo: 'audio', arquivo: 'tata_falas.txt' }));
+  ok(!r.ok && fs.existsSync(path.join(pasta, 'tata_falas.txt')), 'apagar: o resumo não pode ser apagado');
+  r = chamar(Object.assign({}, apagarBase, { tipo: 'audio', arquivo: '../tata_acerta_1.webm' }));
+  ok(!r.ok, 'apagar: nome com ../ é recusado');
+  r = chamar(Object.assign({}, apagarBase, { tipo: 'audio', arquivo: 'tata_frente.jpg' }));
+  ok(!r.ok, 'apagar: foto não passa como áudio');
+  r = chamar(Object.assign({}, apagarBase, { tipo: 'pasta', arquivo: 'Tata' }));
+  ok(!r.ok, 'apagar: tipo desconhecido é recusado');
+  r = chamar(Object.assign({}, apagarBase, { tipo: 'foto', angulo: 'tras', arquivo: 'tata_frente.jpg' }));
+  ok(!r.ok, 'apagar: foto com ângulo que não bate com o nome é recusada');
+  lixo0 = naLixeira();
+  r = chamar(Object.assign({}, apagarBase, { tipo: 'foto', angulo: 'frente', arquivo: 'tata_frente.jpg' }));
+  ok(r.ok && r.apagados === 1 && !fs.readdirSync(pastaFotos).some((x) => semCopia(x) === 'tata_frente.jpg')
+    && naLixeira() === lixo0 + 1 && fs.existsSync(path.join(pasta, 'tata_acerta_1.webm')), 'apagar: foto vai para a lixeira (os áudios ficam)', r.erro || '');
 
   if (audioDitado || groqFalso) {
     const b64 = audioDitado ? fs.readFileSync(audioDitado).toString('base64') : Buffer.from('ditado falso').toString('base64');
