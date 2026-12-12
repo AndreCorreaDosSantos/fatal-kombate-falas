@@ -22,6 +22,8 @@ o jogo de luta de zoeira entre amigos.
 `<nome>` é o nome do personagem sem acento, minúsculo, com `_` no lugar dos espaços ("Nenem Morcego" → `nenem_morcego`).
 `<n>` é o número da fala naquele momento (1, 2, 3…): o jogo sorteia entre elas.
 O jogo ainda não toca o `_especial` (só o `_acerta` quando o especial acerta): as falas do especial já ficam gravadas para quando tocar.
+Personagem que já tinha falas antes de o especial existir mostra **✨ Gerar falas do Especial** nessa parte: gera só o
+especial, sem mexer nas outras (precisa da ponte versão 4).
 
 As fotos vão para `<Personagem>/Fotos/` com o nome `<nome>_frente`, `<nome>_esquerda`, `<nome>_direita` e `<nome>_tras`
 (`.jpg`, ou `.heic`/`.png`/`.dng` se a câmera salvar assim), do tamanho original.
@@ -95,6 +97,8 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   sozinho quando der: tenta de novo de tempos em tempos (de 15 s até 5 min), na hora em que a
   internet volta e quando você abre o app. O aviso lá embaixo mostra, por personagem, o que está
   esperando; tocar nele tenta na hora. Com o app fechado nada sobe: abra o app com internet.
+- Os áudios e as fotos **ficam no celular** mesmo depois de irem para o Drive: dá para ouvir e ver sem internet.
+  Cada um diz "☁ No Drive e 📱 no celular" (ou "Só no Drive", se a cópia do celular não existe mais).
 - **+ Novo** cria outro personagem e **🗑 Apagar** (ao lado) tira do app o que está na tela, por exemplo um
   criado por engano. Antes de apagar ele avisa o que ainda não foi para o Drive; o que já está no Drive fica lá.
 - **Fotos** (antes do Início): em cada ângulo, **📷 Câmera** abre a câmera do celular e **🖼 Galeria** escolhe uma foto

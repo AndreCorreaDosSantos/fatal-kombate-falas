@@ -115,9 +115,20 @@ async function mexerAudio(modo, fazer) {
     t.onerror = () => falha(t.error);
   });
 }
-const guardarAudio = (id, dados) => mexerAudio('readwrite', (s) => s.put(dados, id));
+// Os áudios e as fotos ficam guardados no celular mesmo depois de irem para o Drive: dá para ouvir e ver sem
+// internet. `noCelular` sabe quais estão aqui, para cada fala e foto dizer se está no celular ou só no Drive.
+const noCelular = new Set();
+const guardarAudio = (id, dados) => mexerAudio('readwrite', (s) => s.put(dados, id)).then((r) => { noCelular.add(id); return r; });
 const lerAudio = (id) => mexerAudio('readonly', (s) => s.get(id));
-const apagarAudio = (id) => mexerAudio('readwrite', (s) => s.delete(id));
+const apagarAudio = (id) => mexerAudio('readwrite', (s) => s.delete(id)).then((r) => { noCelular.delete(id); return r; });
+
+async function lerQueTemNoCelular() {
+  try {
+    const chaves = await mexerAudio('readonly', (s) => s.getAllKeys());
+    noCelular.clear();
+    for (const c of chaves || []) noCelular.add(c);
+  } catch (x) { /* sem IndexedDB: as falas só não mostram a marca */ }
+}
 
 function base64(blob) {
   return new Promise((ok, falha) => {
@@ -359,7 +370,17 @@ function desenharMomentos() {
   for (const m of MOMENTOS) {
     const falas = p.falas[m.id] || [];
     const lista = el('div', { class: 'lista' });
-    if (!falas.length) lista.append(el('p', { class: 'dica' }, 'Nenhuma fala ainda.'));
+    if (!falas.length) {
+      lista.append(el('p', { class: 'dica' }, 'Nenhuma fala ainda.'));
+      // Já tem falas nos outros momentos (por exemplo, gerou antes de o especial existir): gera só este.
+      if (MOMENTOS.some((o) => o.id !== m.id && (p.falas[o.id] || []).length)) {
+        lista.append(el('button', { class: 'botao gerar-momento', 'data-acao': 'mais' }, `✨ Gerar falas do ${m.nome}`));
+        if (m.id === 'especial' && (estado.ajustes.versaoPonte || 0) && estado.ajustes.versaoPonte < 3) {
+          lista.append(el('p', { class: 'dica erro' }, 'Para o especial a ponte precisa estar na versão 4: '
+            + 'cole o código novo no Apps Script e faça "Nova versão" na implantação.'));
+        }
+      }
+    }
     for (const f of falas) lista.append(elFala(f));
     caixa.append(el('section', { class: 'cartao momento', 'data-m': m.id },
       el('h2', {}, m.nome),
@@ -400,7 +421,8 @@ function acertarFala(div, f) {
   if (f.ia) est.append(el('span', { class: 'etiqueta' }, f.ia === 'minha' ? 'sua' : f.ia));
   if (f.estado === 'salva') {
     est.classList.add('bom');
-    est.append('☁ No Drive: ' + f.arquivo);
+    est.append(noCelular.has(f.id) ? '☁ No Drive e 📱 no celular: ' + f.arquivo
+      : '☁ Só no Drive: ' + f.arquivo + ' (sem internet não toca)');
   } else if (f.estado === 'pendente') {
     est.append('📱 Guardado no celular, esperando para ir ao Drive: ' + f.arquivo
       + (f.erro ? ` (${f.erro} Vai sozinho quando der.)` : ''));
@@ -536,7 +558,8 @@ function acertarFoto(div, foto) {
     + mb(foto.tamanho || 0);
   if (foto.estado === 'salva') {
     est.classList.add('bom');
-    est.textContent = '☁ No Drive: ' + foto.arquivo;
+    est.textContent = noCelular.has(chaveFoto(estado.atual, div.dataset.a)) ? '☁ No Drive e 📱 no celular: ' + foto.arquivo
+      : '☁ Só no Drive: ' + foto.arquivo + ' (sem internet não abre)';
   } else if (foto.estado === 'enviando') {
     est.textContent = `⇪ Enviando ${foto.progresso || 0}%`;
     barra.hidden = false;
@@ -713,7 +736,14 @@ function desenharRodape() {
       : 'Sem internet agora: vai sozinho quando ela voltar (com o app aberto, ou quando você abrir de novo).');
   }
   if (nl) partes.push(`${nl} foto(s) só no celular: confira e toque em ☁ Enviar.`);
-  pend.textContent = partes.length ? partes.join(' ') : 'Tudo que foi gravado já está no Drive.';
+  const p0 = atual();
+  const audiosAqui = MOMENTOS.reduce((n, m) => n + (p0.falas[m.id] || []).filter((f) => f.n && noCelular.has(f.id)).length, 0);
+  const fotosAqui = ANGULOS.filter((a) => p0.fotos[a.id] && noCelular.has(chaveFoto(p0.id, a.id))).length;
+  const aqui = audiosAqui || fotosAqui
+    ? ` 📱 Neste celular (dá para ouvir e ver sem internet): ${[audiosAqui ? plural(audiosAqui, 'áudio', 'áudios') : '',
+      fotosAqui ? plural(fotosAqui, 'foto', 'fotos') : ''].filter(Boolean).join(' e ')} de ${p0.nome.trim() || '(sem nome)'}.`
+    : '';
+  pend.textContent = (partes.length ? partes.join(' ') : 'Tudo que foi gravado já está no Drive.') + aqui;
   pend.classList.toggle('erro', partes.length > 0);
   pend.dataset.acao = lista.length ? 'reenviar' : '';
 }
@@ -778,7 +808,14 @@ async function gerar(momentos, modo) {
     desenharMomentos();
     status.className = 'status bom';
     status.textContent = `${novasTotal} falas novas pelo ${nomeDaIA(r.ia)} (${r.modelo}) em ${((performance.now() - t0) / 1000).toFixed(0)} s.`;
+    if (lista.includes('especial') && r.falas && 'especial' in r.falas && (estado.ajustes.versaoPonte || 0) < 3) {
+      estado.ajustes.versaoPonte = VERSAO_PONTE; // devolveu o especial: a ponte é nova
+      guardar(true);
+    }
     if (lista.includes('especial') && !(r.falas && 'especial' in r.falas)) {
+      estado.ajustes.versaoPonte = 2; // só a ponte velha não devolve o especial
+      guardar(true);
+      desenharMomentos();
       status.className = 'status erro';
       status.textContent += ' O especial ficou sem falas: ' + PONTE_VELHA;
     }
@@ -1240,6 +1277,8 @@ async function testarPonte() {
       r.claude ? 'Claude ✓' : 'Claude ✗ (sem ANTHROPIC_KEY)',
       r.ditado ? 'Ditado ✓' : 'Ditado ✗ (sem GROQ_KEY)',
     ];
+    estado.ajustes.versaoPonte = r.versao || 0;
+    guardar(true);
     st.className = 'status bom';
     st.textContent = `Ponte ok (versão ${r.versao}). ${ias.join(' · ')}. A pasta "${PASTA_RAIZ}" está no seu Drive.`;
     if ((r.versao || 0) < VERSAO_PONTE) {
@@ -1478,6 +1517,7 @@ function comecar() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   ligar();
   desenharTudo();
+  lerQueTemNoCelular().then(() => { desenharMomentos(); desenharFotos(); desenharRodape(); });
   enviarTudo();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});

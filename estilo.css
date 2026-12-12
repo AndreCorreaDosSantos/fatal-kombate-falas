@@ -349,6 +349,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
   letter-spacing: .5px;
 }
 
+.dica.erro { color: #ff8b78; }
+.lista .gerar-momento { width: 100%; margin-top: 10px; }
+
 .acoes-momento {
   display: flex;
   flex-wrap: wrap;
