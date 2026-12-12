@@ -269,7 +269,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
 
 /* ------------------------------------------------------------ momentos e falas */
 
-.momento > summary {
+.momento > summary, .sanfona-cartao > summary {
   display: flex;
   gap: 10px;
   align-items: center;
@@ -278,17 +278,17 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
   list-style: none;
 }
 
-.momento > summary::-webkit-details-marker { display: none; }
+.momento > summary::-webkit-details-marker, .sanfona-cartao > summary::-webkit-details-marker { display: none; }
 
-.momento > summary::before {
+.momento > summary::before, .sanfona-cartao > summary::before {
   content: '▸';
   color: var(--ouro);
   font-size: 18px;
   transition: transform .2s;
 }
 
-.momento[open] > summary { margin-bottom: 4px; }
-.momento[open] > summary::before { transform: rotate(90deg); }
+.momento[open] > summary, .sanfona-cartao[open] > summary { margin-bottom: 4px; }
+.momento[open] > summary::before, .sanfona-cartao[open] > summary::before { transform: rotate(90deg); }
 .momento-resumo { margin-left: auto; color: var(--apagado); font-size: 13px; text-align: right; }
 .momento-resumo.vazio { color: #ff8b78; }
 

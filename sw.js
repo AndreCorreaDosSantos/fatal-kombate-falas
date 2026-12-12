@@ -3,7 +3,7 @@
 // O GitHub Pages diz ao navegador para guardar cada arquivo por 10 min; por isso todo pedido daqui vai com
 // `no-cache` (pergunta ao servidor se mudou; se não mudou, a resposta é curtinha) e a instalação com `reload`:
 // assim a versão publicada aparece na hora, sem esperar esses 10 min.
-const CACHE = 'fk-falas-v9';
+const CACHE = 'fk-falas-v10';
 const ARQUIVOS = [
   './', './index.html', './estilo.css', './app.js', './manifest.webmanifest',
   './icones/icone-192.png', './icones/icone-512.png', './icones/icone-mascara-512.png',

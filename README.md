@@ -97,7 +97,7 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   sozinho quando der: tenta de novo de tempos em tempos (de 15 s até 5 min), na hora em que a
   internet volta e quando você abre o app. O aviso lá embaixo mostra, por personagem, o que está
   esperando; tocar nele tenta na hora. Com o app fechado nada sobe: abra o app com internet.
-- Cada momento (Início, Acerta, Especial…) fica fechado numa sanfona, com quantas falas tem e quantas já foram
+- As Fotos e cada momento (Início, Acerta, Especial…) ficam fechados numa sanfona, com quantas falas tem e quantas já foram
   gravadas; toque no nome para abrir.
 - Os áudios e as fotos **ficam no celular** mesmo depois de irem para o Drive: dá para ouvir e ver sem internet.
   Cada um diz "☁ No Drive e 📱 no celular" (ou "Só no Drive", se a cópia do celular não existe mais).

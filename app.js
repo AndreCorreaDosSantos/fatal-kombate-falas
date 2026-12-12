@@ -337,6 +337,7 @@ function desenharCampos() {
   $('historia').value = p.historia;
   $('sanfona-historia').open = false; // a história começa sempre fechada (ao abrir o app e ao trocar de personagem)
   momentosAbertos.clear(); // os momentos também
+  $('fotos').open = false; // e as fotos
   desenharResumoHistoria();
   $('extra').value = p.extra || '';
   desenharSlug();
@@ -570,6 +571,7 @@ async function mostrarFoto(div, p, angulo) {
 }
 
 function acertarFoto(div, foto) {
+  desenharResumoFotos();
   const est = div.querySelector('.foto-estado');
   const info = div.querySelector('.foto-info');
   const barra = div.querySelector('.foto-barra');
@@ -748,7 +750,21 @@ async function receberFoto(pid, angulo, arquivo) {
   desenharRodape();
 }
 
+// Resumo das fotos na sanfona fechada: quantas das 4 já tem e onde estão.
+function desenharResumoFotos() {
+  const fotos = ANGULOS.map((a) => atual().fotos[a.id]).filter((f) => f && f.arquivo);
+  const conta = (estados) => fotos.filter((f) => estados.includes(f.estado)).length;
+  const noDrive = conta(['salva']);
+  const conferir = conta(['local']);
+  const esperando = conta(['pendente', 'erro', 'enviando']);
+  const span = $('resumo-fotos');
+  span.textContent = [`${fotos.length} de ${ANGULOS.length}`, noDrive ? `${noDrive} no Drive` : '',
+    conferir ? `📱 ${conferir} para conferir` : '', esperando ? `⏳ ${esperando} esperando` : ''].filter(Boolean).join(' · ');
+  span.classList.toggle('vazio', !fotos.length);
+}
+
 function desenharRodape() {
+  desenharResumoFotos();
   const p = atual();
   const link = $('link-pasta');
   link.hidden = !p.pasta;
