@@ -336,6 +336,7 @@ function desenharCampos() {
   $('nome').value = p.nome;
   $('historia').value = p.historia;
   $('sanfona-historia').open = false; // a história começa sempre fechada (ao abrir o app e ao trocar de personagem)
+  momentosAbertos.clear(); // os momentos também
   desenharResumoHistoria();
   $('extra').value = p.extra || '';
   desenharSlug();
@@ -363,6 +364,33 @@ function desenharIA() {
   }
 }
 
+// Cada momento é uma sanfona. Começam todas fechadas (ao abrir o app e ao trocar de personagem); a que você abriu
+// fica aberta enquanto mexe nela (gerar, gravar, escrever), mesmo quando a lista é redesenhada.
+const momentosAbertos = new Set();
+
+function resumoMomento(p, id) {
+  const falas = p.falas[id] || [];
+  if (!falas.length) return { texto: 'vazio', vazio: true };
+  const plural = (k, um, varios) => `${k} ${k > 1 ? varios : um}`;
+  const gravadas = falas.filter((f) => f.n).length;
+  const esperando = falas.filter((f) => ['pendente', 'erro', 'enviando'].includes(f.estado)).length;
+  return {
+    texto: [plural(falas.length, 'fala', 'falas'), gravadas ? plural(gravadas, 'gravada', 'gravadas') : '',
+      esperando ? `⏳ ${esperando} esperando` : ''].filter(Boolean).join(' · '),
+    vazio: false,
+  };
+}
+
+function atualizarResumosMomentos() {
+  const p = atual();
+  document.querySelectorAll('#momentos .momento').forEach((sec) => {
+    const r = resumoMomento(p, sec.dataset.m);
+    const span = sec.querySelector('.momento-resumo');
+    span.textContent = r.texto;
+    span.classList.toggle('vazio', r.vazio);
+  });
+}
+
 function desenharMomentos() {
   const p = atual();
   const caixa = $('momentos');
@@ -382,14 +410,26 @@ function desenharMomentos() {
       }
     }
     for (const f of falas) lista.append(elFala(f));
-    caixa.append(el('section', { class: 'cartao momento', 'data-m': m.id },
-      el('h2', {}, m.nome),
+    const r = resumoMomento(p, m.id);
+    const sec = el('details', { class: 'cartao momento', 'data-m': m.id, open: momentosAbertos.has(m.id) },
+      el('summary', {},
+        el('h2', {}, m.nome),
+        el('span', { class: 'momento-resumo' + (r.vazio ? ' vazio' : '') }, r.texto)),
       el('p', { class: 'quando' }, `${m.quando} · ${m.dica} · arquivos ${p.slug || '…'}_${m.id}_N`),
       lista,
       el('div', { class: 'acoes-momento' },
         el('button', { class: 'botao secundario', 'data-acao': 'trocar' }, '↻ Trocar'),
         el('button', { class: 'botao secundario', 'data-acao': 'mais' }, '+ Mais'),
-        el('button', { class: 'botao secundario', 'data-acao': 'minha' }, '✎ Minha fala'))));
+        el('button', { class: 'botao secundario', 'data-acao': 'minha' }, '✎ Minha fala')));
+    sec.addEventListener('toggle', () => {
+      if (sec.open) {
+        momentosAbertos.add(m.id);
+        sec.querySelectorAll('.fala .texto').forEach(autoAltura); // fechada, a caixa de texto não tinha altura
+      } else {
+        momentosAbertos.delete(m.id);
+      }
+    });
+    caixa.append(sec);
   }
   requestAnimationFrame(() => document.querySelectorAll('.fala .texto').forEach(autoAltura));
 }
@@ -438,6 +478,7 @@ function acertarFala(div, f) {
 function redesenharFala(f) {
   const div = document.querySelector(`.fala[data-id="${f.id}"]`);
   if (div) acertarFala(div, f);
+  atualizarResumosMomentos();
 }
 
 // ------------------------------------------------------------------ fotos (4 ângulos)
