@@ -1827,6 +1827,12 @@ function desenharVoz() {
       ? 'Ainda sem voz. Clone a voz dele com as gravações que já estão no Drive (as que ele mesmo gravou pelo convite são as melhores), ou use uma voz da ElevenLabs pelo ID.'
       : 'Olhando a voz dele na ponte…'));
   }
+  if (v) {
+    const lote = emLote && emLote.p === p;
+    corpo.append(el('div', { class: 'voz-botoes' },
+      el('button', { class: lote ? 'botao perigo' : 'botao', 'data-acao': 'todas' },
+        lote ? '⏹ Parar a voz da IA em todas' : '🗣 Voz da IA em todas as falas sem áudio')));
+  }
   corpo.append(el('div', { class: 'voz-botoes' },
     el('button', { class: 'botao', 'data-acao': 'clonar' }, v && v.clonada ? '🧬 Clonar de novo' : '🧬 Clonar a voz dele'),
     el('button', { class: 'botao secundario', 'data-acao': 'id' }, v ? '🆔 Usar outro ID' : '🆔 Usar voz pelo ID'),
@@ -1913,6 +1919,63 @@ async function clonar() {
     st.textContent = x.message;
     $('cl-clonar').disabled = false;
   }
+}
+
+// Voz da IA em todas as falas que ainda não têm áudio, uma por uma, sem a prévia de cada uma (pedido do usuário em
+// 21/12/2026: "gere todas as do kankao assim"). Usa o mesmo vozFalar e o mesmo guardarGravacao do 🗣 de cada fala,
+// com o modelo e a estabilidade dos Ajustes, então cada uma vai para o Drive como se tivesse tocado em "Usar esta".
+// Tocar de novo no botão para depois da fala que está sendo feita. Para no primeiro erro (ex.: créditos acabaram).
+let emLote = null; // { p, parar }
+
+function falasSemAudio(p) {
+  const lista = [];
+  for (const m of MOMENTOS) for (const f of p.falas[m.id] || []) if (f.n == null && (f.texto || '').trim()) lista.push({ m: m.id, f });
+  return lista;
+}
+
+async function vozEmTodas(p) {
+  if (emLote) {
+    if (emLote.p === p) { emLote.parar = true; statusVoz('Parando depois da fala que está sendo feita…'); }
+    else avisar(`A voz da IA está sendo feita em todas as falas de ${emLote.p.nome}. Espere acabar.`, true);
+    return;
+  }
+  if (gravacao || ditado || !p.voz) return;
+  if (!estado.ajustes.ponte) { avisar('A voz da IA usa a ponte: ligue a ponte em Ajustes (⚙).', true); return; }
+  if (!navigator.onLine) { avisar('A voz da IA precisa de internet.', true); return; }
+  const lista = falasSemAudio(p);
+  const nome = p.nome.trim() || p.slug;
+  if (!lista.length) { statusVoz(`Todas as falas de ${nome} já têm áudio.`, 'bom'); return; }
+  const letras = lista.reduce((soma, x) => soma + x.f.texto.trim().length, 0);
+  if (!confirm(`Fazer a voz da IA nas ${lista.length} falas de ${nome} que estão sem áudio?\n\n`
+    + `São ${letras} letras: gasta mais ou menos isso de créditos da ElevenLabs. Cada uma vai direto para o Drive, sem `
+    + 'ouvir antes (depois dá para ouvir e refazer a que não ficar boa). Toque de novo no botão para parar.')) return;
+  emLote = { p, parar: false };
+  desenharVoz();
+  let feitas = 0;
+  let erro = '';
+  try {
+    for (const { f } of lista) {
+      if (emLote.parar) break;
+      // Gravou, tirou a fala ou apagou o personagem no meio: pula.
+      const achou = acharFala(p, f.id);
+      if (!estado.personagens[p.id] || !achou || achou.f.n != null || !achou.f.texto.trim()) continue;
+      statusVoz(`🗣 ${nome}: fazendo ${feitas + 1} de ${lista.length} — "${achou.f.texto.trim().slice(0, 60)}"`);
+      const aj = estado.ajustes;
+      const r = await ponte('vozFalar', { slug: p.slug, texto: achou.f.texto.trim(), modelo: aj.modeloVoz, estabilidade: aj.estabilidade });
+      const agora = acharFala(p, f.id);
+      if (!estado.personagens[p.id] || !agora || agora.f.n != null) continue;
+      if (!(await guardarGravacao(p, agora.m, agora.f, blobDeBase64(r.audio, r.mime), r.mime, 'ia'))) { erro = 'não deu para guardar no aparelho.'; break; }
+      feitas++;
+    }
+  } catch (x) {
+    erro = x.message;
+  }
+  const parou = emLote.parar;
+  emLote = null;
+  if (p.id === estado.atual) desenharVoz();
+  const falta = falasSemAudio(p).length;
+  if (erro) statusVoz(`⚠ ${nome}: parou com ${feitas} feita${feitas === 1 ? '' : 's'}: ${erro}${falta ? ` Faltam ${falta}; toque de novo para continuar.` : ''}`, 'erro');
+  else statusVoz(`✔ ${nome}: ${feitas} fala${feitas === 1 ? '' : 's'} com a voz da IA${parou && falta ? ` (parou; faltam ${falta})` : ''}. Elas vão para o Drive sozinhas.`, 'bom');
 }
 
 async function usarVozPeloId(botao) {
@@ -2654,6 +2717,7 @@ function ligar() {
     if (alvo.dataset.acao === 'clonar') abrirClonar();
     else if (alvo.dataset.acao === 'id') usarVozPeloId(alvo);
     else if (alvo.dataset.acao === 'tirar') tirarVoz(alvo);
+    else if (alvo.dataset.acao === 'todas') vozEmTodas(atual());
   });
   $('form-clonar').addEventListener('submit', (e) => {
     if (!e.submitter || e.submitter.value !== 'clonar') return;

@@ -153,6 +153,8 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
 
   Nas duas, você ouve antes: **✔ Usar esta** manda para o Drive (etiqueta **voz da IA** ou **voz trocada**), **↻ Outra**
   pede outra (gasta crédito de novo) e **✕ Descartar** joga fora. Se ele mesmo gravar depois, a gravação dele substitui.
+  Para todas de uma vez: **🗣 Voz da IA em todas as falas sem áudio**, no cartão Voz, faz e manda uma por uma, sem
+  ouvir antes (diz quantas letras vai gastar antes de começar; toque de novo para parar).
 - Ajustes (⚙): modelo do Grok, capricho da IA, quantas falas por momento, o modelo e o jeito da voz da IA (solta,
   natural ou firme) e o filtro de ruído do celular (ligado é melhor em bar barulhento; desligado guarda a voz mais crua).
 
