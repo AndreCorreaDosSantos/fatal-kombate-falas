@@ -120,6 +120,8 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   gravadas; toque no nome para abrir.
 - Os áudios e as fotos **ficam no celular** mesmo depois de irem para o Drive: dá para ouvir e ver sem internet.
   Cada um diz "☁ No Drive e 📱 no celular" (ou "Só no Drive", se a cópia do celular não existe mais).
+- Foto que está **só no Drive** (tirada no outro aparelho ou pelo convite): toque em **📥 Mostrar aqui** e ela vem
+  do Drive para este aparelho (aparece no quadro e abre sem internet).
 - **+ Novo** cria outro personagem e **🗑 Apagar** (ao lado) tira do app o que está na tela, por exemplo um
   criado por engano. Antes de apagar ele avisa o que ainda não foi para o Drive; o que já está no Drive fica lá.
   Apagado num aparelho, ele sai também dos outros.

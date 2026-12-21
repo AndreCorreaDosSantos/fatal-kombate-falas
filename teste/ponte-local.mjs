@@ -122,7 +122,8 @@ class ArquivoFalso {
   getId() { return idDe(this.caminho); }
   getName() { return semCopia(path.basename(this.caminho)); }
   getParents() { return iterador([new PastaFalsa(path.dirname(this.caminho))]); }
-  getUrl() { return 'file:///' + this.caminho.replace(/\\/g, '/'); }
+  // Como o Drive de verdade (o app tira o id daqui para trazer a foto).
+  getUrl() { return `https://drive.google.com/file/d/${this.getId()}/view?usp=drivesdk`; }
   setDescription(d) { descricoes.set(this.caminho, d); return this; }
   getDescription() { return descricoes.has(this.caminho) ? descricoes.get(this.caminho) : null; }
   getBlob() {
@@ -147,7 +148,7 @@ class ArquivoFalso {
 class PastaFalsa {
   constructor(caminho) { this.caminho = caminho; fs.mkdirSync(caminho, { recursive: true }); }
   getId() { return idDe(this.caminho); }
-  getUrl() { return 'file:///' + this.caminho.replace(/\\/g, '/'); }
+  getUrl() { return `https://drive.google.com/drive/folders/${this.getId()}`; }
   getName() { return path.basename(this.caminho); }
   getParents() { return iterador([new PastaFalsa(path.dirname(this.caminho))]); }
   isTrashed() { return !fs.existsSync(this.caminho); }
@@ -786,7 +787,7 @@ function testarConviteEVoz(ok) {
   ok(r.ok && r.nome === 'Nena' && r.slug === 'nena' && r.falas.inicio[0].texto === 'Chegou a Nena, cambada! É nóis' && r.falas.derrota.length === 1
     && r.falas.acerta[0].arquivo === 'nena_acerta_1.mp3' && r.falas.acerta[0].origem === 'ia' && r.falas.acerta[1].arquivo === 'nena_acerta_2.webm'
     && !r.falas.inicio[0].arquivo && r.contador.acerta === 2 && r.contador.vitoria === 1 && r.contador.inicio === 0
-    && !JSON.stringify(r).includes('file:///') && !('senha' in r), 'convite: o convidado vê só as falas desse personagem (e quais já têm áudio), sem links do Drive', r.erro || '');
+    && !/file:\/\/\/|drive\.google\.com/.test(JSON.stringify(r)) && !('senha' in r), 'convite: o convidado vê só as falas desse personagem (e quais já têm áudio), sem links do Drive', r.erro || '');
   r = conv('salvar', { fala: 'falainic1', arquivo: 'nena_inicio_1.webm', mime: 'audio/webm', audio: b64('convidado inicio'), resumo: 'resumo do convidado', slug: 'tata', personagem: 'Tata', origem: 'ia' });
   ok(r.ok && r.arquivo === 'nena_inicio_1.webm' && ler('nena_inicio_1.webm') === 'convidado inicio'
     && /^\[fala:falainic1:convidado\] Nena - inicio: Chegou a Nena/.test(marca('nena_inicio_1.webm')) && !fs.existsSync(path.join(pasta, 'nena_falas.txt'))

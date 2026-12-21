@@ -630,6 +630,7 @@ function desenharFotos() {
       el('p', { class: 'foto-estado' }),
       // Foto que ainda não foi para o Drive: você confere e manda, ou exclui.
       el('div', { class: 'foto-revisao', hidden: true },
+        el('button', { class: 'botao secundario', 'data-acao': 'trazer' }, '📥 Mostrar aqui'),
         el('button', { class: 'botao', 'data-acao': 'enviar' }, '☁ Enviar'),
         el('button', { class: 'botao perigo', 'data-acao': 'excluir' }, '🗑 Excluir'),
         el('button', { class: 'botao perigo', 'data-acao': 'apagar-drive' }, '🗑 Apagar do Drive')));
@@ -684,6 +685,12 @@ function acertarFoto(div, foto) {
   btEnviar.hidden = !['local', 'erro'].includes(est0);
   revisao.querySelector('[data-acao="excluir"]').hidden = !['local', 'pendente', 'erro'].includes(est0);
   revisao.querySelector('[data-acao="apagar-drive"]').hidden = est0 !== 'salva' || !!convidado;
+  // Foto que está só no Drive (tirada em outro aparelho, ou pelo convite): dá para trazer para este.
+  const chave = chaveFoto(estado.atual, div.dataset.a);
+  const trazer = revisao.querySelector('[data-acao="trazer"]');
+  trazer.hidden = est0 !== 'salva' || !!convidado || noCelular.has(chave) || !idDoDrive(foto.url);
+  trazer.disabled = trazendo.has(chave);
+  trazer.textContent = trazendo.has(chave) ? `📥 Trazendo… ${trazendo.get(chave)}%` : `📥 Mostrar aqui (${mb((foto && foto.tamanho) || 0)})`;
   btEnviar.textContent = foto && foto.estado === 'erro' ? '☁ Enviar de novo' : '☁ Enviar';
   if (!foto || !foto.arquivo) {
     est.textContent = 'Sem foto';
@@ -711,6 +718,55 @@ function acertarFoto(div, foto) {
   } else {
     est.textContent = !estado.ajustes.ponte ? '📱 Guardada no celular. Falta a ponte nos Ajustes.'
       : '📱 Guardada no celular, esperando para ir ao Drive' + (foto.erro ? ` (${foto.erro} Vai sozinha quando der.)` : '');
+  }
+}
+
+// Traz do Drive a foto que está só lá (pela ação baixar da ponte, em pedaços de 8 MB) e guarda neste aparelho,
+// como se tivesse sido tirada aqui: aparece no quadro, abre grande e fica para ver sem internet.
+const trazendo = new Map(); // chave da foto -> % que já veio
+const idDoDrive = (url) => { const m = /\/d\/([A-Za-z0-9_-]+)/.exec(url || '') || /[?&]id=([A-Za-z0-9_-]+)/.exec(url || ''); return m ? m[1] : ''; };
+
+async function trazerFoto(p, angulo) {
+  const foto = p.fotos[angulo];
+  const chave = chaveFoto(p.id, angulo);
+  const id = foto && foto.estado === 'salva' ? idDoDrive(foto.url) : '';
+  if (!id || trazendo.has(chave)) return;
+  if (!estado.ajustes.ponte) { avisar('Para trazer a foto, ponha a ponte nos Ajustes.', true); return; }
+  const arquivo = foto.arquivo;
+  trazendo.set(chave, 0);
+  redesenharFoto(p, angulo);
+  try {
+    const partes = [];
+    let veio = 0;
+    let total = foto.tamanho || 0;
+    for (let vez = 0; vez < 100; vez++) {
+      const r = await ponte('baixar', { id, inicio: veio });
+      if (r.sumiu) throw new Error('ela não está mais no Drive.');
+      total = r.tamanho;
+      if (!r.dados) break;
+      const pedaco = blobDeBase64(r.dados, '');
+      partes.push(pedaco);
+      veio += pedaco.size;
+      trazendo.set(chave, total ? Math.min(99, Math.floor((veio * 100) / total)) : 0);
+      redesenharFoto(p, angulo);
+      if (veio >= total) break;
+    }
+    if (!total || veio !== total) throw new Error('ela veio pela metade. Tente de novo.');
+    // Trocaram ou apagaram a foto enquanto vinha: não guarda a velha.
+    const agora = p.fotos[angulo];
+    if (!estado.personagens[p.id] || !agora || agora.arquivo !== arquivo || agora.estado !== 'salva') return;
+    const tipo = agora.tipo || TIPO_DA_EXTENSAO[arquivo.split('.').pop().toLowerCase()] || 'image/jpeg';
+    await guardarAudio(chave, { blob: new Blob(partes, { type: tipo }), tipo, versao: agora.versao || 0 });
+    avisar(`${arquivo} está neste aparelho (dá para ver sem internet).`);
+  } catch (x) {
+    avisar('Não deu para trazer a foto: ' + x.message, true);
+  } finally {
+    trazendo.delete(chave);
+    if (p.id === estado.atual) {
+      const div = document.querySelector(`.foto[data-a="${angulo}"]`);
+      if (div) { acertarFoto(div, p.fotos[angulo]); mostrarFoto(div, p, angulo); }
+    }
+    desenharRodape();
   }
 }
 
@@ -2711,6 +2767,8 @@ function ligar() {
       excluirFoto(p, angulo);
     } else if (acao === 'apagar-drive') {
       apagarFotoDoDrive(p, angulo, alvo);
+    } else if (acao === 'trazer') {
+      trazerFoto(p, angulo);
     } else if (acao === 'abrir') {
       // Foto que está no celular: abre grande para conferir. Só no Drive: abre lá.
       if (verFoto(p, angulo)) return;
