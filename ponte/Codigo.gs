@@ -10,7 +10,8 @@
  *   - tira do Drive o áudio ou a foto que você mandar apagar no app (vai para a lixeira do Drive);
  *   - entrega ao PC o que está no Drive (ferramentas/baixar_do_drive.mjs), para baixar sozinho;
  *   - atende o link de CONVITE: a própria pessoa grava as falas e tira as fotos de UM personagem, sem a senha;
- *   - fala com a ElevenLabs: clona a voz da pessoa, fala a fala com a voz dela e troca a sua voz pela dela.
+ *   - fala com a ElevenLabs: clona a voz da pessoa, fala a fala com a voz dela e troca a sua voz pela dela;
+ *   - guarda uma CÓPIA de cada personagem do app (nome, história, falas) para abrir em outro aparelho.
  *
  * Propriedades do script (Configurações do projeto > Propriedades do script):
  *   SENHA          a senha que você digita no app (obrigatória)
@@ -18,7 +19,8 @@
  *   ANTHROPIC_KEY  chave do Claude para gerar falas pelo Claude
  *   GROQ_KEY       chave do Groq, só para o ditado (🎤 do nome e da história)
  *   ELEVEN_KEY     chave da ElevenLabs, para a voz (clonar, falar com a voz dele e trocar a voz)
- * A ponte mesma guarda ali: PASTA_*, CONVITE_* (os convites) e VOZ_* (a voz de cada personagem).
+ * A ponte mesma guarda ali: PASTA_*, CONVITE_* (os convites), VOZ_* (a voz de cada personagem) e COPIA_INDICE
+ * (a versão da cópia de cada personagem, que fica em "Fatal Kombate - Falas/_Cópia do app/").
  *
  * Implantar: Implantar > Nova implantação > App da Web > Executar como: Eu >
  * Quem pode acessar: Qualquer pessoa. O link termina em /exec.
@@ -26,7 +28,7 @@
  * (assim o link continua o mesmo).
  */
 
-var VERSAO = 6;
+var VERSAO = 7;
 var PASTA_RAIZ_NOME = 'Fatal Kombate - Falas';
 var PASTA_FOTOS_NOME = 'Fotos';
 var MOMENTOS = ['inicio', 'acerta', 'especial', 'apanha', 'arremessado', 'vitoria', 'derrota'];
@@ -48,6 +50,8 @@ var MODELO_VOZ_RESERVA = 'eleven_multilingual_v2';
 var MODELO_TROCA = 'eleven_voice_changer_v2';
 var SAIDA_VOZ = 'mp3_44100_128';
 var CLONAR_MAX = 25; // gravações mandadas para clonar (o ideal é 1 a 2 minutos no total)
+var COPIA_PASTA_NOME = '_Cópia do app'; // não é personagem: o listar (o PC) pula ela
+var COPIA_MAX = 5 * 1024 * 1024; // um personagem não chega nem perto disto (são só textos)
 var CONVITE_PEDACO = 8000; // cada Propriedade guarda até 9 KB: as falas do convite vão em pedaços
 
 var SISTEMA = [
@@ -131,6 +135,9 @@ function doPost(e) {
       case 'vozApagar': return saida(vozApagar(req, props));
       case 'vozFalar': return saida(vozFalar(req, props));
       case 'vozTrocar': return saida(vozTrocar(req, props));
+      case 'copiaVer': return saida(copiaVer(req, props));
+      case 'copiaSalvar': return saida(copiaSalvar(req, props));
+      case 'copiaApagar': return saida(copiaApagar(req, props));
       default: return saida({ ok: false, erro: 'Ação desconhecida: ' + req.acao });
     }
   } catch (x) {
@@ -720,7 +727,7 @@ function listar(props) {
   var pastas = raiz.getFolders();
   while (pastas.hasNext()) {
     var p = pastas.next();
-    if (p.isTrashed()) continue;
+    if (p.isTrashed() || p.getName() === COPIA_PASTA_NOME) continue;
     var item = { nome: p.getName(), id: p.getId(), arquivos: arquivosDaPasta(p, '') };
     var fotos = p.getFoldersByName(PASTA_FOTOS_NOME);
     while (fotos.hasNext()) {
@@ -1280,4 +1287,149 @@ function audioDaEleven(r, extra) {
   var saida = { ok: true, audio: Utilities.base64Encode(bytes), mime: /^audio\/[a-z0-9.+-]+$/.test(tipo) ? tipo : 'audio/mpeg' };
   for (var k in extra) saida[k] = extra[k];
   return saida;
+}
+
+
+// ---------------------------------------------------------------- cópia dos personagens (para outro aparelho)
+//
+// O app guarda os personagens no navegador; aqui fica uma cópia de cada um (nome, história, falas, o que já está
+// no Drive), em "_Cópia do app/<id>.json", para o mesmo app aberto em outro aparelho trazer. COPIA_INDICE diz a
+// versão de cada cópia: quem manda diz de qual versão partiu (base). Se outro aparelho mandou antes, a ponte não
+// grava e devolve a cópia de lá (conflito), o app junta as duas e manda de novo.
+
+function idDaCopia(id) {
+  id = String(id || '');
+  if (!/^[a-z0-9]{6,40}$/.test(id)) throw new Error('Personagem inválido para a cópia.');
+  return id;
+}
+
+function indiceDasCopias(props) {
+  try {
+    var i = JSON.parse(props.getProperty('COPIA_INDICE') || '{}');
+    return i && typeof i === 'object' ? i : {};
+  } catch (x) {
+    return {};
+  }
+}
+
+// Cada Propriedade guarda até 9 KB (uns 150 personagens): se encher, saem as marcas de apagado mais velhas.
+function gravarIndice(props, indice) {
+  var texto = JSON.stringify(indice);
+  while (texto.length > 8500) {
+    var velho = null;
+    for (var id in indice) if (indice[id].apagado && (!velho || indice[id].v < indice[velho].v)) velho = id;
+    if (!velho) throw new Error('Personagens demais na cópia do app: apague alguns que não usa mais.');
+    delete indice[velho];
+    texto = JSON.stringify(indice);
+  }
+  props.setProperty('COPIA_INDICE', texto);
+}
+
+function pastaDaCopia(props) {
+  var id = props.getProperty('PASTA_COPIA_ID');
+  if (id) {
+    try {
+      var p = DriveApp.getFolderById(id);
+      if (!p.isTrashed()) return p;
+    } catch (x) { /* apagada: cria outra */ }
+  }
+  var raiz = pastaRaiz(props);
+  var achadas = raiz.getFoldersByName(COPIA_PASTA_NOME);
+  var pasta = achadas.hasNext() ? achadas.next() : raiz.createFolder(COPIA_PASTA_NOME);
+  props.setProperty('PASTA_COPIA_ID', pasta.getId());
+  return pasta;
+}
+
+function arquivoDaCopia(pasta, id) {
+  var achados = pasta.getFilesByName(id + '.json');
+  while (achados.hasNext()) {
+    var a = achados.next();
+    if (!a.isTrashed()) return a;
+  }
+  return null;
+}
+
+function lerCopia(props, id) {
+  var a = arquivoDaCopia(pastaDaCopia(props), id);
+  if (!a) return null;
+  try {
+    return JSON.parse(a.getBlob().getDataAsString('UTF-8')).dados || null;
+  } catch (x) {
+    return null;
+  }
+}
+
+function copiaDoIndice(props, id, e) {
+  if (e.apagado) return { id: id, versao: e.v, alterado: e.a || 0, apagado: true };
+  var dados = lerCopia(props, id);
+  return dados ? { id: id, versao: e.v, alterado: e.a || 0, dados: dados } : null;
+}
+
+// O app diz quais versões já tem (conhecidas: {id: versão}); volta o que mudou, e os ids de todas as cópias.
+function copiaVer(req, props) {
+  var indice = indiceDasCopias(props);
+  var conhecidas = req.conhecidas && typeof req.conhecidas === 'object' ? req.conhecidas : {};
+  var copias = [];
+  var ids = [];
+  for (var id in indice) {
+    var e = indice[id];
+    if (!e.apagado) ids.push(id);
+    if (Number(conhecidas[id]) === e.v) continue;
+    if (e.apagado && !(id in conhecidas)) continue; // apagado antes de este aparelho conhecer: nada a fazer
+    var c = copiaDoIndice(props, id, e);
+    if (c) copias.push(c);
+    else ids.pop(); // o arquivo sumiu do Drive: o app que tem manda de novo
+  }
+  return { ok: true, versao: VERSAO, ids: ids, copias: copias };
+}
+
+function proximaVersao(e) {
+  return Math.max(new Date().getTime(), (e ? e.v : 0) + 1);
+}
+
+function copiaSalvar(req, props) {
+  var id = idDaCopia(req.id);
+  var dados = req.dados;
+  if (!dados || typeof dados !== 'object' || Array.isArray(dados)) throw new Error('Cópia inválida.');
+  var texto = JSON.stringify({ id: id, salvo: new Date().toISOString(), dados: dados });
+  if (texto.length > COPIA_MAX) throw new Error('A cópia deste personagem ficou grande demais.');
+  var trava = LockService.getScriptLock();
+  trava.waitLock(30000);
+  try {
+    var indice = indiceDasCopias(props);
+    var e = indice[id];
+    if (e && Number(req.base || 0) !== e.v) {
+      var atual = copiaDoIndice(props, id, e);
+      if (atual) return { ok: true, conflito: true, atual: atual };
+    }
+    var pasta = pastaDaCopia(props);
+    var a = arquivoDaCopia(pasta, id);
+    if (a) a.setContent(texto);
+    else pasta.createFile(id + '.json', texto, 'application/json');
+    var versao = proximaVersao(e);
+    indice[id] = { v: versao, a: Number(req.alterado) || versao };
+    gravarIndice(props, indice);
+    return { ok: true, versao: versao };
+  } finally {
+    trava.releaseLock();
+  }
+}
+
+// Apagado no app: a cópia vai para a lixeira do Drive e o índice lembra, para os outros aparelhos tirarem também.
+function copiaApagar(req, props) {
+  var id = idDaCopia(req.id);
+  var trava = LockService.getScriptLock();
+  trava.waitLock(30000);
+  try {
+    var indice = indiceDasCopias(props);
+    var e = indice[id];
+    var a = arquivoDaCopia(pastaDaCopia(props), id);
+    if (a) a.setTrashed(true);
+    var versao = proximaVersao(e);
+    indice[id] = { v: versao, a: versao, apagado: true };
+    gravarIndice(props, indice);
+    return { ok: true, versao: versao };
+  } finally {
+    trava.releaseLock();
+  }
 }

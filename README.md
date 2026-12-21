@@ -12,6 +12,8 @@ o jogo de luta de zoeira entre amigos.
    sem ver os outros personagens e sem poder mudar o texto.
 7. Com a **ElevenLabs**, clone a voz dele: a IA fala as falas com a voz dele (🗣), ou você grava com a sua voz e ela
    troca pela dele (🔁). Você ouve antes e escolhe se usa.
+8. Os personagens aparecem em **todo aparelho** em que você abrir o app com a mesma ponte (celular, PC, outro
+   celular): o app guarda uma cópia deles no Drive.
 
 | Momento | Quando toca no jogo | Arquivo |
 |---|---|---|
@@ -51,6 +53,10 @@ um script do Google Apps Script que fica **na sua conta Google**:
 
 Cada áudio no Drive leva na descrição de qual fala ele é e quem gravou (`[fala:<id>:app|convidado|ia|troca]`). É assim
 que o app do dono sabe o que o convidado gravou, e que dois celulares gravando ao mesmo tempo nunca usam o mesmo número.
+
+- guarda uma **cópia de cada personagem** (nome, história, falas e o que já está no Drive) em
+  `Fatal Kombate - Falas/_Cópia do app/`, para o app aberto em outro aparelho trazer. Os áudios e as fotos não vão na
+  cópia: já estão nas pastas dos personagens.
 
 O celular só sabe o link da ponte e a senha que você escolher (o do convidado, só o link da ponte e o código do convite).
 
@@ -116,6 +122,14 @@ Atalho: um link no formato `…/fatal-kombate-falas/#ponte=<link da ponte>&senha
   Cada um diz "☁ No Drive e 📱 no celular" (ou "Só no Drive", se a cópia do celular não existe mais).
 - **+ Novo** cria outro personagem e **🗑 Apagar** (ao lado) tira do app o que está na tela, por exemplo um
   criado por engano. Antes de apagar ele avisa o que ainda não foi para o Drive; o que já está no Drive fica lá.
+  Apagado num aparelho, ele sai também dos outros.
+- **Vários aparelhos:** abra o app no PC ou em outro celular e ponha a mesma ponte (⚙, link e senha): os
+  personagens chegam sozinhos ("Chegou de outro aparelho: …"). O que você muda num aparelho aparece no outro ao
+  abrir o app, ao voltar para ele ou em até 1 minuto com ele aberto. Mexeu nos dois ao mesmo tempo? O app junta:
+  fala nova, texto mudado e fala tirada de cada lado ficam, e se os dois mudaram a mesma coisa, fica a mudança mais
+  nova. Uma gravação nunca se perde: fala gravada num aparelho volta mesmo que o outro tenha tirado ela da lista.
+  A gravação que ainda não subiu (sem internet) só aparece no outro aparelho depois que for para o Drive. O aviso lá
+  embaixo diz se a cópia está em dia.
 - **Fotos** (antes do Início): em cada ângulo, **📷 Câmera** abre a câmera do celular e **🖼 Galeria** escolhe uma foto
   já tirada. Se a câmera que abre não estiver em 200 MP, tire no app Câmera normal e use a Galeria. A foto fica
   **só no celular** até você conferir (toque nela para ver grande) e tocar em **☁ Enviar**; se não ficou boa,

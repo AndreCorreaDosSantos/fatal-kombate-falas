@@ -22,7 +22,7 @@ const ANGULOS = [
   { id: 'tras', nome: 'Trás', dica: 'De costas para a câmera' },
 ];
 const PEDACO_FOTO = 4 * 1024 * 1024; // pedaço que vai pela ponte quando o envio direto ao Drive não dá
-const VERSAO_PONTE = 6; // a ponte com o convite e a voz da ElevenLabs
+const VERSAO_PONTE = 7; // a ponte com o convite, a voz da ElevenLabs e a cópia dos personagens
 const CHAVE = 'fk-falas-v1';
 const MODO = 'fk-falas-modo'; // '' = app do dono; 'convite:<código>' = aberto pelo link de convite
 const PASTA_RAIZ = 'Fatal Kombate - Falas';
@@ -91,6 +91,7 @@ function carregar() {
     e.atual = pid;
   }
   for (const p of Object.values(e.personagens)) p.fotos = p.fotos || {};
+  if (!convidado) e.copiasApagar = e.copiasApagar || {}; // apagados aqui que a ponte ainda não sabe
   if (!e.atual || !e.personagens[e.atual]) {
     const ids = Object.keys(e.personagens);
     e.atual = ids.length ? ids[0] : novoPersonagem(e).id;
@@ -103,7 +104,10 @@ function guardar(jaJa) {
   clearTimeout(esperaGuardar);
   const f = () => localStorage.setItem(CHAVE_ESTADO, JSON.stringify(estado));
   if (jaJa) f(); else esperaGuardar = setTimeout(f, 300);
-  if (!convidado) vigiarConvites();
+  if (!convidado) {
+    vigiarConvites();
+    vigiarCopias();
+  }
 }
 
 function novoId() {
@@ -891,7 +895,8 @@ function desenharRodape() {
     ? ` 📱 Neste celular (dá para ouvir e ver sem internet): ${[audiosAqui ? plural(audiosAqui, 'áudio', 'áudios') : '',
       fotosAqui ? plural(fotosAqui, 'foto', 'fotos') : ''].filter(Boolean).join(' e ')} de ${p0.nome.trim() || '(sem nome)'}.`
     : '';
-  pend.textContent = (partes.length ? partes.join(' ') : convidado ? 'Tudo que você gravou já foi.' : 'Tudo que foi gravado já está no Drive.') + aqui;
+  pend.textContent = (partes.length ? partes.join(' ') : convidado ? 'Tudo que você gravou já foi.' : 'Tudo que foi gravado já está no Drive.')
+    + aqui + textoDaCopia();
   pend.classList.toggle('erro', partes.length > 0);
   pend.dataset.acao = lista.length ? 'reenviar' : '';
   desenharBoasVindas(); // no convite, o "N de M falas · N de 4 fotos" de cima
@@ -2029,6 +2034,383 @@ async function usarPrevia() {
   }
 }
 
+// ------------------------------------------------------------------ cópia dos personagens no Drive
+//
+// Cada aparelho guarda os personagens no próprio navegador. Para abrir os mesmos em outro aparelho (o PC, outro
+// celular), o app manda uma cópia de cada um para a ponte (nome, história, falas e o que já está no Drive) e traz
+// as cópias que outro aparelho mandou. p.copia = { versao (da ponte), base (a cópia como a ponte tem, em texto),
+// mexido (quando mexeu aqui sem a ponte saber) }. Juntar é em três vias, pela base: o que mudou de um lado só
+// ganha; mudou dos dois lados, ganha o mais novo. Áudio e foto que ainda não subiram daqui nunca se perdem.
+
+let semCopiaNaPonte = false; // a ponte não tem a cópia (versão < 7): não insiste até testar a ponte de novo
+let estadoCopia = ''; // '', 'ok', 'rede', 'velha' ou a mensagem de erro
+let esperaCopias = 0;
+let esperaPuxar = 0;
+let ultimaPuxada = 0;
+let ultimaDigitacao = 0;
+let filaCopias = Promise.resolve();
+const naFilaDasCopias = (fn) => (filaCopias = filaCopias.then(fn, fn));
+const copiaAtiva = () => !convidado && !!estado.ajustes.ponte && !semCopiaNaPonte;
+const igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const digitando = () => Date.now() - ultimaDigitacao < 15000 && document.activeElement
+  && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
+const personagemVazio = (p) => !p.nome.trim() && !(p.historia || '').trim() && !(p.extra || '').trim() && !p.convite
+  && !MOMENTOS.some((m) => (p.falas[m.id] || []).length) && !Object.keys(p.fotos || {}).length;
+// Áudio ou foto que só existe aqui (ainda não foi para o Drive).
+const temCoisaSoAqui = (p) => MOMENTOS.some((m) => (p.falas[m.id] || []).some((f) => NA_FILA.includes(f.estado)))
+  || Object.values(p.fotos || {}).some((f) => f.estado !== 'salva');
+
+function gravacaoDaCopia(f) {
+  if (f.estado !== 'salva' || !f.arquivo) return null;
+  return { n: f.n, arquivo: f.arquivo, ext: f.ext || f.arquivo.split('.').pop(), url: f.url || '', origem: f.origem || 'app', salvaEm: f.salvaEm || 0 };
+}
+
+function fotoDaCopia(f) {
+  if (!f || f.estado !== 'salva' || !f.arquivo) return null;
+  return { arquivo: f.arquivo, tipo: f.tipo || '', tamanho: f.tamanho || 0, url: f.url || '', modificado: f.modificado || 0, largura: f.largura || 0, altura: f.altura || 0 };
+}
+
+// O que vai para a ponte: só o que serve em outro aparelho (o estado de cada envio, o erro e o % ficam aqui).
+function copiaDe(p) {
+  const falas = {};
+  for (const m of MOMENTOS) {
+    const lista = p.falas[m.id] || [];
+    if (lista.length) falas[m.id] = lista.map((f) => ({ id: f.id, texto: f.texto || '', ia: f.ia || '', fixa: !!f.fixa, g: gravacaoDaCopia(f) }));
+  }
+  const fotos = {};
+  for (const a of ANGULOS) {
+    const f = fotoDaCopia(p.fotos[a.id]);
+    if (f) fotos[a.id] = f;
+  }
+  const contador = {};
+  for (const m of MOMENTOS) if (p.contador[m.id]) contador[m.id] = p.contador[m.id];
+  return {
+    nome: p.nome || '', slug: p.slug || '', historia: p.historia || '', extra: p.extra || '', pasta: p.pasta || '',
+    contador, falas, fotos, voz: p.voz || null, convite: p.convite ? p.convite.codigo : '',
+  };
+}
+
+// Três vias: base undefined = não há base (os dois lados nunca se viram).
+function escolher(base, aqui, la, laGanha) {
+  if (igual(aqui, la)) return aqui;
+  if (base !== undefined && igual(aqui, base)) return la;
+  if (base !== undefined && igual(la, base)) return aqui;
+  return laGanha ? la : aqui;
+}
+
+async function juntarFala(f, fl, fb, laGanha) {
+  const textos = (x) => ({ texto: x.texto || '', ia: x.ia || '', fixa: !!x.fixa });
+  Object.assign(f, escolher(fb ? textos(fb) : undefined, textos(f), textos(fl), laGanha));
+  if (NA_FILA.includes(f.estado)) return; // a gravação daqui ainda vai subir: ela ganha
+  const aqui = gravacaoDaCopia(f);
+  // Mudou a gravação dos dois lados: fica a mais nova (apagada do Drive conta como mais velha).
+  const laMaisNova = !!fl.g && (!aqui || (fl.g.salvaEm || 0) > (aqui.salvaEm || 0));
+  const g = escolher(fb ? fb.g : undefined, aqui, fl.g, laMaisNova);
+  if (igual(g, aqui)) return;
+  if (g && aqui && g.arquivo === aqui.arquivo && !maisNovo(g.salvaEm, aqui.salvaEm)) {
+    Object.assign(f, { url: g.url || f.url, origem: g.origem, salvaEm: g.salvaEm || f.salvaEm }); // o mesmo áudio
+    return;
+  }
+  await apagarAudio(chaveDaFala(f)).catch(() => {}); // o áudio daqui ficou velho
+  if (g) Object.assign(f, { n: g.n, arquivo: g.arquivo, ext: g.ext, url: g.url, origem: g.origem, salvaEm: g.salvaEm, estado: 'salva', erro: '', fixa: true });
+  else Object.assign(f, { n: null, arquivo: '', url: '', origem: '', salvaEm: 0, estado: 'nova', erro: '' });
+}
+
+function falaDaCopia(fl) {
+  const g = fl.g;
+  return Object.assign({ id: fl.id, texto: fl.texto || '', ia: fl.ia || '', fixa: !!fl.fixa, erro: '' }, g
+    ? { n: g.n, arquivo: g.arquivo, ext: g.ext, url: g.url, origem: g.origem, salvaEm: g.salvaEm, estado: 'salva' }
+    : { n: null, estado: 'nova' });
+}
+
+// Junta em p (mexendo nos mesmos objetos: um envio no meio continua valendo) a cópia "la" que veio da ponte.
+async function juntarCopia(p, la, base, laGanha) {
+  const aqui = copiaDe(p);
+  const b = base || {};
+  const daBase = (k) => (base ? b[k] : undefined);
+  for (const k of ['nome', 'slug', 'historia', 'extra']) p[k] = escolher(daBase(k), aqui[k], la[k] || '', laGanha);
+  if (la.pasta) p.pasta = la.pasta;
+  for (const m of MOMENTOS) {
+    const n = Math.max(p.contador[m.id] || 0, (la.contador || {})[m.id] || 0);
+    if (n) p.contador[m.id] = n;
+  }
+  p.voz = escolher(daBase('voz'), aqui.voz, la.voz || null, laGanha) || null;
+  // Falas: as duas listas, menos as que um lado tirou (estavam na base e sumiram de um lado). Se o outro lado mexeu
+  // nela depois (gravou, mudou o texto), quem mexeu ganha de quem tirou.
+  const naBase = new Map();
+  const mexeu = (f, fb) => !igual({ texto: f.texto || '', g: f.g || null }, { texto: fb.texto || '', g: fb.g || null });
+  for (const lista of Object.values(b.falas || {})) for (const f of lista) naBase.set(f.id, f);
+  const la_ = new Set();
+  for (const lista of Object.values(la.falas || {})) for (const f of lista) la_.add(f.id);
+  for (const m of MOMENTOS) {
+    const nova = [];
+    const vistas = new Set();
+    for (const fl of (la.falas || {})[m.id] || []) {
+      const achou = acharFala(p, fl.id);
+      if (achou) {
+        await juntarFala(achou.f, fl, naBase.get(fl.id), laGanha);
+        nova.push(achou.f);
+      } else if (base && naBase.has(fl.id) && !mexeu(fl, naBase.get(fl.id))) {
+        continue; // tirada aqui
+      } else {
+        nova.push(falaDaCopia(fl)); // nova de lá
+      }
+      vistas.add(fl.id);
+    }
+    for (const f of p.falas[m.id] || []) {
+      if (vistas.has(f.id) || la_.has(f.id)) continue;
+      const fb = naBase.get(f.id);
+      if (!NA_FILA.includes(f.estado) && base && fb && !mexeu({ texto: f.texto, g: gravacaoDaCopia(f) }, fb)) {
+        await apagarAudio(chaveDaFala(f)).catch(() => {}); // tirada lá
+        continue;
+      }
+      nova.push(f); // nova daqui (ou com áudio que ainda vai subir daqui)
+    }
+    if (nova.length) p.falas[m.id] = nova;
+    else delete p.falas[m.id];
+  }
+  // Fotos: a que ainda não subiu daqui ganha; senão, três vias (mudou dos dois lados: a mais nova).
+  for (const a of ANGULOS) {
+    const foto = p.fotos[a.id];
+    if (foto && foto.estado !== 'salva') continue;
+    const daqui = fotoDaCopia(foto);
+    const dela = (la.fotos || {})[a.id] || null;
+    const laMaisNova = !!dela && (!daqui || (dela.modificado || 0) > (daqui.modificado || 0));
+    const d = escolher(base ? (b.fotos || {})[a.id] || null : undefined, daqui, dela, laMaisNova);
+    if (igual(d, daqui)) continue;
+    if (d && daqui && d.arquivo === daqui.arquivo && !maisNovo(d.modificado, daqui.modificado)) {
+      foto.url = d.url || foto.url; // a mesma foto
+      continue;
+    }
+    const chave = chaveFoto(p.id, a.id);
+    await apagarAudio(chave).catch(() => {});
+    if (urlsFotos.has(chave)) { URL.revokeObjectURL(urlsFotos.get(chave)); urlsFotos.delete(chave); }
+    if (!d) { delete p.fotos[a.id]; continue; }
+    p.fotos[a.id] = {
+      arquivo: d.arquivo, tipo: d.tipo, tamanho: d.tamanho, versao: (foto && foto.versao) || 0, estado: 'salva', erro: '',
+      progresso: 0, sessao: '', sessaoVersao: 0, url: d.url, largura: d.largura, altura: d.altura, modificado: d.modificado,
+    };
+  }
+  const convite = escolher(daBase('convite'), aqui.convite, la.convite || '', laGanha);
+  if (!convite) delete p.convite;
+  else if (!p.convite || p.convite.codigo !== convite) {
+    // O link foi criado no outro aparelho: este mostra o link (e manda as falas ao convite quando você mexer).
+    p.convite = { codigo: convite, criado: Date.now(), enviado: JSON.stringify(dadosDoConvite(p)), erro: '' };
+  }
+}
+
+// Tira o personagem deste aparelho (o que já está no Drive fica lá).
+async function tirarDaqui(p) {
+  for (const m of MOMENTOS) for (const f of p.falas[m.id] || []) await apagarAudio(chaveDaFala(f)).catch(() => {});
+  for (const a of ANGULOS) await apagarAudio(chaveFoto(p.id, a.id)).catch(() => {});
+  delete estado.personagens[p.id];
+  if (!estado.personagens[estado.atual]) {
+    const ids = Object.keys(estado.personagens);
+    estado.atual = ids.length ? ids[0] : novoPersonagem(estado).id;
+  }
+}
+
+// c: a cópia que veio da ponte ({ id, versao, alterado, dados } ou { id, versao, apagado }).
+async function adotarCopia(p, c) {
+  if (c.apagado) {
+    if (temCoisaSoAqui(p)) {
+      // Apagado no outro aparelho, mas aqui tem áudio ou foto que ainda não subiu: fica, e volta para lá.
+      p.copia = { versao: c.versao, base: '', mexido: Date.now() };
+      return 'ficou';
+    }
+    await tirarDaqui(p);
+    return 'apagado';
+  }
+  let base = null;
+  try { base = p.copia && p.copia.base ? JSON.parse(p.copia.base) : null; } catch (x) { base = null; }
+  const mexido = (p.copia && p.copia.mexido) || 0;
+  await juntarCopia(p, c.dados, base, !mexido || (c.alterado || 0) >= mexido);
+  const texto = JSON.stringify(c.dados);
+  p.copia = { versao: c.versao, base: texto, mexido: JSON.stringify(copiaDe(p)) === texto ? 0 : (mexido || Date.now()) };
+  return 'juntou';
+}
+
+function vigiarCopias(jaJa) {
+  if (!copiaAtiva()) return;
+  clearTimeout(esperaCopias);
+  esperaCopias = setTimeout(() => naFilaDasCopias(mandarCopias), jaJa ? 0 : 3000);
+}
+
+function erroDaCopia(x) {
+  if (/Ação desconhecida/.test(x.message)) {
+    semCopiaNaPonte = true;
+    estadoCopia = 'velha';
+  } else {
+    estadoCopia = x.rede ? 'rede' : x.message;
+  }
+}
+
+async function mandarCopias() {
+  if (!copiaAtiva()) return;
+  const lista = Object.values(estado.personagens).filter((p) => p.copia || !personagemVazio(p));
+  // Primeiro anota quando cada um mudou (mesmo sem internet: na hora de juntar, ganha o mais novo).
+  const mudados = lista.filter((p) => {
+    const texto = JSON.stringify(copiaDe(p));
+    if (p.copia && texto === p.copia.base) {
+      p.copia.mexido = 0;
+      return false;
+    }
+    p.copia = p.copia || { versao: 0, base: '', mexido: 0 };
+    if (!p.copia.mexido) p.copia.mexido = Date.now();
+    return true;
+  });
+  const apagar = Object.keys(estado.copiasApagar || {});
+  if (!mudados.length && !apagar.length) {
+    if (estadoCopia !== 'velha') estadoCopia = 'ok';
+    desenharRodape();
+    return;
+  }
+  try {
+    for (const id of apagar) {
+      await ponte('copiaApagar', { id });
+      delete estado.copiasApagar[id];
+      guardar();
+    }
+    for (const p of mudados) {
+      for (let vez = 0; vez < 3; vez++) {
+        if (!estado.personagens[p.id]) break; // apagado enquanto mandava
+        const dados = copiaDe(p);
+        const texto = JSON.stringify(dados);
+        if (texto === p.copia.base) break;
+        const r = await ponte('copiaSalvar', { id: p.id, base: p.copia.versao || 0, alterado: p.copia.mexido || Date.now(), dados });
+        if (!estado.personagens[p.id]) break;
+        if (r.conflito) {
+          // Outro aparelho mandou antes: junta com o de lá e manda de novo.
+          const era = estado.atual === p.id;
+          const res = await adotarCopia(p, r.atual);
+          guardar(true);
+          if (res === 'apagado') { avisar(`"${p.nome.trim() || '(sem nome)'}" foi apagado em outro aparelho.`); desenharTudo(); break; }
+          if (era) redesenharAtual();
+          continue;
+        }
+        p.copia.versao = r.versao;
+        p.copia.base = texto;
+        p.copia.mexido = JSON.stringify(copiaDe(p)) === texto ? 0 : Date.now();
+        guardar();
+      }
+    }
+    estadoCopia = 'ok';
+  } catch (x) {
+    erroDaCopia(x);
+  }
+  desenharRodape();
+}
+
+// Traz o que outro aparelho mudou. o.seNaoFez: no máximo a cada 45 s (ao voltar para o app, a internet voltar…).
+function puxarCopias(o) {
+  o = o || {};
+  if (!copiaAtiva()) return Promise.resolve();
+  if (o.seNaoFez && Date.now() - ultimaPuxada < 45000) return Promise.resolve();
+  if (ocupado || gravacao || previa || ditado || digitando() || document.querySelector('dialog[open]')) {
+    // Gerando, gravando ou escrevendo: deixa para daqui a pouco, para não mexer na tela no meio.
+    clearTimeout(esperaPuxar);
+    esperaPuxar = setTimeout(() => puxarCopias(), 10000);
+    return Promise.resolve();
+  }
+  ultimaPuxada = Date.now();
+  return naFilaDasCopias(puxarAgora);
+}
+
+async function puxarAgora() {
+  if (!copiaAtiva()) return;
+  const conhecidas = {};
+  for (const p of Object.values(estado.personagens)) if (p.copia && p.copia.versao) conhecidas[p.id] = p.copia.versao;
+  let r;
+  try {
+    r = await ponte('copiaVer', { conhecidas });
+  } catch (x) {
+    erroDaCopia(x);
+    desenharRodape();
+    return;
+  }
+  const soVazios = Object.values(estado.personagens).every((p) => !p.copia && personagemVazio(p));
+  const atualAntes = estado.atual;
+  const chegaram = [];
+  const apagados = [];
+  let mudouAtual = false;
+  for (const c of r.copias || []) {
+    if ((estado.copiasApagar || {})[c.id]) continue; // apagado aqui: ainda vai avisar a ponte
+    const p = estado.personagens[c.id];
+    if (!p) {
+      if (c.apagado) continue;
+      const novo = { id: c.id, nome: '', slug: '', historia: '', extra: '', falas: {}, contador: {}, fotos: {}, pasta: '' };
+      await juntarCopia(novo, c.dados, null, true);
+      novo.copia = { versao: c.versao, base: JSON.stringify(c.dados), mexido: 0 };
+      estado.personagens[c.id] = novo;
+      chegaram.push(novo.nome.trim() || '(sem nome)');
+      continue;
+    }
+    const antes = JSON.stringify(copiaDe(p));
+    const nome = p.nome.trim() || '(sem nome)';
+    const res = await adotarCopia(p, c);
+    if (res === 'apagado') apagados.push(nome);
+    else if (JSON.stringify(copiaDe(p)) !== antes) {
+      chegaram.push(p.nome.trim() || '(sem nome)');
+      if (p.id === estado.atual) mudouAtual = true;
+    }
+  }
+  // A cópia sumiu da ponte (alguém mexeu na pasta, ou outra ponte): manda de novo.
+  const naPonte = new Set(r.ids || []);
+  for (const p of Object.values(estado.personagens)) {
+    if (p.copia && p.copia.versao && !naPonte.has(p.id) && !(r.copias || []).some((c) => c.id === p.id)) {
+      p.copia = { versao: 0, base: '', mexido: Date.now() };
+    }
+  }
+  // Aparelho novo (só o personagem vazio do começo): fica só com os que chegaram.
+  if (soVazios && chegaram.length) {
+    for (const p of Object.values(estado.personagens)) if (!p.copia && personagemVazio(p)) delete estado.personagens[p.id];
+    estado.atual = Object.keys(estado.personagens)[0];
+  }
+  if (!estado.personagens[estado.atual]) {
+    const ids = Object.keys(estado.personagens);
+    estado.atual = ids.length ? ids[0] : novoPersonagem(estado).id;
+  }
+  estadoCopia = 'ok';
+  guardar(true);
+  if (estado.atual !== atualAntes) desenharTudo();
+  else if (mudouAtual) redesenharAtual();
+  else if (chegaram.length || apagados.length) desenharPersonagens();
+  desenharRodape();
+  const partes = [];
+  if (chegaram.length) partes.push(`Chegou de outro aparelho: ${chegaram.join(', ')}.`);
+  if (apagados.length) partes.push(`Apagado em outro aparelho: ${apagados.join(', ')}.`);
+  if (partes.length) avisar(partes.join(' '));
+  vigiarCopias(true);
+}
+
+// Redesenha o personagem da tela sem fechar as sanfonas nem mexer no campo em que você está escrevendo.
+function redesenharAtual() {
+  const p = atual();
+  desenharPersonagens();
+  if (document.activeElement !== $('nome')) $('nome').value = p.nome;
+  if (document.activeElement !== $('historia')) $('historia').value = p.historia;
+  if (document.activeElement !== $('extra')) $('extra').value = p.extra || '';
+  desenharResumoHistoria();
+  desenharSlug();
+  desenharFotos();
+  desenharConvite();
+  desenharVoz();
+  desenharMomentos();
+  desenharRodape();
+}
+
+function textoDaCopia() {
+  if (convidado || !estado.ajustes.ponte) return '';
+  if (estadoCopia === 'velha') return ' ☁ Para abrir estes personagens em outro aparelho, a ponte precisa da versão 7 (⚙ > Testar ponte).';
+  const esperando = Object.values(estado.personagens).some((p) => p.copia && p.copia.base !== JSON.stringify(copiaDe(p)))
+    || Object.keys(estado.copiasApagar || {}).length > 0
+    || Object.values(estado.personagens).some((p) => !p.copia && !personagemVazio(p));
+  if (estadoCopia === 'rede' && esperando) return ' 📱 A cópia dos personagens vai para o Drive quando a internet voltar.';
+  if (estadoCopia && estadoCopia !== 'ok' && estadoCopia !== 'rede') return ` ⚠ Cópia dos personagens no Drive: ${estadoCopia}`;
+  if (esperando) return ' ⏳ Mandando a cópia dos personagens para o Drive…';
+  return estadoCopia === 'ok' ? ' ☁ Cópia dos personagens no Drive em dia (abra o app em outro aparelho, com a mesma ponte, para ver).' : '';
+}
+
 // ------------------------------------------------------------------ ditado (nome e história por voz)
 
 async function ditar(botao) {
@@ -2122,13 +2504,16 @@ async function testarPonte() {
     ];
     estado.ajustes.versaoPonte = r.versao || 0;
     guardar(true);
+    if ((r.versao || 0) >= 7) { semCopiaNaPonte = false; estadoCopia = ''; }
     st.className = 'status bom';
     st.textContent = `Ponte ok (versão ${r.versao}). ${ias.join(' · ')}. A pasta "${PASTA_RAIZ}" está no seu Drive.`;
     if ((r.versao || 0) < VERSAO_PONTE) {
       st.className = 'status erro';
       const v = r.versao || 0;
-      const falta = v < 3 ? 'fotos, falas do especial, apagar do Drive, convite e voz'
-        : v < 4 ? 'o apagar do Drive, o convite e a voz' : 'o convite e a voz da ElevenLabs';
+      const falta = v < 3 ? 'fotos, falas do especial, apagar do Drive, convite, voz e a cópia dos personagens'
+        : v < 4 ? 'o apagar do Drive, o convite, a voz e a cópia dos personagens'
+          : v < 6 ? 'o convite, a voz da ElevenLabs e a cópia dos personagens'
+            : 'a cópia dos personagens no Drive (para abrir em outro aparelho)';
       st.textContent += ` Sem ${falta}: ${PONTE_VELHA}`;
     }
   } catch (x) {
@@ -2162,6 +2547,9 @@ function ligar() {
     $('aviso-ponte').hidden = !!estado.ajustes.ponte;
     avisar('Ajustes salvos.');
     enviarTudo();
+    semCopiaNaPonte = false; // talvez a ponte nova: tenta a cópia de novo
+    estadoCopia = '';
+    puxarCopias();
   });
 
   $('bt-sair-convite').onclick = () => {
@@ -2255,6 +2643,8 @@ function ligar() {
       if (noDrive) pergunta += `\n\n${noDrive} áudio(s)/foto(s) que já estão no Drive continuam lá (para tirar de lá também, use antes o 🗑 de cada um).`;
     }
     if (p.convite) pergunta += '\n\nO link de convite dele é cancelado (quem tiver o link não grava mais).';
+    const tinhaCopia = !!(p.copia && p.copia.versao);
+    if (tinhaCopia) pergunta += '\n\nEle sai também dos outros aparelhos em que você abre o app (a cópia dele no Drive vai para a lixeira).';
     if (!confirm(pergunta)) return;
     if (p.convite) {
       try {
@@ -2263,12 +2653,10 @@ function ligar() {
         if (!confirm(`Não deu para cancelar o link de convite agora (${x.message}).\n\nApagar assim mesmo? O link continua valendo até você criar outro convite para ${nome}.`)) return;
       }
     }
-    for (const f of falas) await apagarAudio(chaveDaFala(f)).catch(() => {});
-    for (const a of ANGULOS) await apagarAudio(chaveFoto(p.id, a.id)).catch(() => {});
-    delete estado.personagens[p.id];
-    const ids = Object.keys(estado.personagens);
-    estado.atual = ids.length ? ids[0] : novoPersonagem(estado).id;
+    await tirarDaqui(p);
+    if (tinhaCopia) estado.copiasApagar[p.id] = true; // os outros aparelhos tiram também
     guardar(true);
+    vigiarCopias(true);
     desenharTudo();
     avisar(vazio ? 'Personagem apagado.' : `"${nome}" foi apagado do app.`);
   };
@@ -2402,14 +2790,23 @@ function ligar() {
     }
   });
 
-  window.addEventListener('online', () => { desenharRodape(); reenviarJa(); if (convidado) abrirConvite({ seNaoFez: true }); });
+  window.addEventListener('online', () => {
+    desenharRodape();
+    reenviarJa();
+    if (convidado) abrirConvite({ seNaoFez: true });
+    else { puxarCopias({ seNaoFez: true }); vigiarCopias(true); }
+  });
+  document.addEventListener('input', () => { ultimaDigitacao = Date.now(); }, true);
   window.addEventListener('offline', desenharRodape);
   // Voltou para o app (estava em outro app ou com a tela apagada): tenta mandar o que ficou e vê o que mudou.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     enviarTudo();
     if (convidado) abrirConvite({ seNaoFez: true });
-    else if (atual().convite) sincronizar(atual(), { silencioso: true, seNaoFez: true });
+    else {
+      if (atual().convite) sincronizar(atual(), { silencioso: true, seNaoFez: true });
+      puxarCopias({ seNaoFez: true });
+    }
   });
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
@@ -2445,7 +2842,12 @@ function comecar() {
   enviarTudo();
   if (linkDeConviteRuim) avisar('Esse link de convite está incompleto. Peça o link de novo para quem te mandou.', true);
   if (convidado) abrirConvite();
-  else if (atual().convite) sincronizar(atual(), { silencioso: true });
+  else {
+    if (atual().convite) sincronizar(atual(), { silencioso: true });
+    // Traz o que mudou em outro aparelho e manda a cópia do que mudou aqui; com o app aberto, olha a cada minuto.
+    puxarCopias();
+    setInterval(() => { if (document.visibilityState === 'visible') puxarCopias({ seNaoFez: true }); }, 60000);
+  }
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

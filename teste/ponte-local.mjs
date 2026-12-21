@@ -89,6 +89,7 @@ const PropertiesService = {
 class BlobFalso {
   constructor(dados, tipo, nome) { this.dados = Buffer.from(dados); this.tipo = tipo; this.nome = nome; }
   getBytes() { return this.dados; }
+  getDataAsString() { return this.dados.toString('utf8'); }
   getContentType() { return this.tipo; }
   getName() { return this.nome; }
   setName(n) { this.nome = n; return this; }
@@ -456,7 +457,7 @@ async function testar(audioDitado) {
   r = chamar({ acao: 'testar', senha: SENHA });
   ok(r.ok && fs.existsSync(path.join(DRIVE, 'Fatal Kombate - Falas')), 'testar cria a pasta raiz', JSON.stringify({ grok: r.grok, claude: r.claude, ditado: r.ditado }));
   ok(r.grok === propriedades.has('XAI_KEY') && r.claude === propriedades.has('ANTHROPIC_KEY') && r.ditado === propriedades.has('GROQ_KEY'), 'testar diz quais chaves a ponte tem');
-  ok(r.versao === 6, 'ponte na versão 6 (convite e voz da ElevenLabs)');
+  ok(r.versao === 7, 'ponte na versão 7 (convite, voz da ElevenLabs e cópia dos personagens)');
   ok(r.eleven === propriedades.has('ELEVEN_KEY'), 'testar diz se a ponte tem a chave da ElevenLabs');
   r = chamar({ acao: 'xyz', senha: SENHA });
   ok(!r.ok, 'ação desconhecida dá erro');
@@ -617,7 +618,7 @@ async function testar(audioDitado) {
   r = chamar({ acao: 'listar', senha: SENHA });
   const tataLista = r.ok && r.personagens.find((x) => x.nome === 'Tata');
   const nomesTata = tataLista ? tataLista.arquivos.map((a) => (a.sub ? a.sub + '/' : '') + a.nome).sort() : [];
-  ok(r.ok && r.versao === 6 && nomesTata.join() === 'tata_acerta_1.webm,tata_especial_1.webm,tata_falas.txt'
+  ok(r.ok && r.versao === 7 && nomesTata.join() === 'tata_acerta_1.webm,tata_especial_1.webm,tata_falas.txt'
     && tataLista.arquivos.every((a) => a.id && a.tamanho > 0 && a.modificado > 0), 'listar: personagens e arquivos do Drive (sem os da lixeira)', r.erro || nomesTata.join());
   r = chamar({ acao: 'listar', senha: 'errada' });
   ok(!r.ok && /Senha/.test(r.erro), 'listar: senha errada é recusada');
@@ -650,6 +651,7 @@ async function testar(audioDitado) {
 
   await testarBaixarNoPc(ok);
   testarConviteEVoz(ok);
+  testarCopia(ok);
 
   if (audioDitado || groqFalso) {
     const b64 = audioDitado ? fs.readFileSync(audioDitado).toString('base64') : Buffer.from('ditado falso').toString('base64');
@@ -658,6 +660,83 @@ async function testar(audioDitado) {
   }
   console.log(falhas ? `\n${falhas} teste(s) falharam.` : '\nTodos os testes passaram.');
   process.exitCode = falhas ? 1 : 0;
+}
+
+// ------------------------------------------------------------------ cópia dos personagens (outro aparelho)
+
+function testarCopia(ok) {
+  const raiz = path.join(DRIVE, 'Fatal Kombate - Falas');
+  const pastaCopia = path.join(raiz, '_Cópia do app');
+  const dono = (acao, mais) => chamar(Object.assign({ acao, senha: SENHA }, mais));
+  const tata = { nome: 'Tatá', slug: 'tata', historia: 'Mecânico vascaíno, cachaça é água', falas: { inicio: [{ id: 'f1', texto: 'Chegou o Tatá!', g: null }] } };
+
+  let r = dono('copiaVer', { conhecidas: {} });
+  ok(r.ok && Array.isArray(r.copias) && !r.copias.length && !r.ids.length, 'cópia: sem nada guardado, volta vazio', r.erro || '');
+  r = dono('copiaSalvar', { id: 'celular01', base: 0, alterado: 1000, dados: tata });
+  const v1 = r.versao;
+  const arq = path.join(pastaCopia, 'celular01.json');
+  ok(r.ok && v1 > 0 && fs.existsSync(arq) && JSON.parse(fs.readFileSync(arq, 'utf8')).dados.nome === 'Tatá',
+    'cópia: o personagem vai para "_Cópia do app/<id>.json" no Drive (com acento)', r.erro || '');
+  r = dono('copiaVer', { conhecidas: {} });
+  ok(r.ok && r.copias.length === 1 && r.copias[0].versao === v1 && r.copias[0].dados.historia === tata.historia && r.copias[0].alterado === 1000
+    && r.ids.join() === 'celular01', 'cópia: outro aparelho (que não tem nada) recebe o personagem inteiro');
+  r = dono('copiaVer', { conhecidas: { celular01: v1 } });
+  ok(r.ok && !r.copias.length && r.ids.join() === 'celular01', 'cópia: quem já tem a versão não recebe de novo');
+
+  // Dois aparelhos: o PC muda a partir da v1; o celular, também da v1, chega depois e leva o conflito.
+  const doPc = JSON.parse(JSON.stringify(tata));
+  doPc.historia += ', torce pro Vasco';
+  r = dono('copiaSalvar', { id: 'celular01', base: v1, alterado: 2000, dados: doPc });
+  const v2 = r.versao;
+  ok(r.ok && v2 > v1 && !r.conflito, 'cópia: mudou a partir da versão que tem, grava e sobe a versão');
+  const doCelular = JSON.parse(JSON.stringify(tata));
+  doCelular.falas.inicio.push({ id: 'f2', texto: 'Aqui é Vasco', g: null });
+  r = dono('copiaSalvar', { id: 'celular01', base: v1, alterado: 3000, dados: doCelular });
+  ok(r.ok && r.conflito && r.atual.versao === v2 && /Vasco/.test(r.atual.dados.historia)
+    && JSON.parse(fs.readFileSync(arq, 'utf8')).dados.falas.inicio.length === 1,
+    'cópia: outro aparelho mandou antes (versão velha): não grava por cima e devolve a de lá para juntar', JSON.stringify(r).slice(0, 120));
+  r = dono('copiaSalvar', { id: 'celular01', base: v2, alterado: 3000, dados: Object.assign({}, doCelular, { historia: doPc.historia }) });
+  ok(r.ok && !r.conflito && r.versao > v2, 'cópia: depois de juntar, grava');
+  const v3 = r.versao;
+
+  // Apagar: vai para a lixeira, os outros sabem; e quem ainda tinha coisa por subir faz ele voltar.
+  dono('copiaSalvar', { id: 'pcnovo001', base: 0, dados: { nome: 'Kinho', falas: {} } });
+  r = dono('copiaApagar', { id: 'celular01' });
+  const va = r.versao;
+  ok(r.ok && va > v3 && !fs.existsSync(arq), 'cópia: apagar põe a cópia na lixeira do Drive');
+  r = dono('copiaVer', { conhecidas: { celular01: v3 } });
+  const marcaApagado = r.copias.find((c) => c.id === 'celular01');
+  ok(r.ok && marcaApagado && marcaApagado.apagado && !r.ids.includes('celular01') && r.ids.includes('pcnovo001'),
+    'cópia: quem tinha o personagem fica sabendo que foi apagado');
+  r = dono('copiaVer', { conhecidas: {} });
+  ok(r.ok && !r.copias.some((c) => c.id === 'celular01'), 'cópia: aparelho que nunca teve o apagado nem fica sabendo');
+  r = dono('copiaSalvar', { id: 'celular01', base: v3, dados: doCelular });
+  ok(r.ok && r.conflito && r.atual.apagado, 'cópia: mandar um apagado (sem saber) dá conflito com "apagado"');
+  r = dono('copiaSalvar', { id: 'celular01', base: va, dados: doCelular });
+  ok(r.ok && !r.conflito && fs.existsSync(arq), 'cópia: quem tinha áudio por subir faz ele voltar (manda a partir do apagado)');
+
+  // Recusas e o resto da ponte.
+  ok(!dono('copiaSalvar', { id: '../x', base: 0, dados: tata }).ok && !dono('copiaSalvar', { id: 'ABC', base: 0, dados: tata }).ok
+    && !dono('copiaApagar', { id: 'a b' }).ok, 'cópia: id estranho é recusado');
+  ok(!dono('copiaSalvar', { id: 'celular02', base: 0, dados: 'texto' }).ok && !dono('copiaSalvar', { id: 'celular02', base: 0, dados: [1] }).ok,
+    'cópia: cópia que não é um objeto é recusada');
+  ok(!chamar({ acao: 'copiaVer', senha: 'errada', conhecidas: {} }).ok, 'cópia: só com a senha');
+  r = dono('listar');
+  ok(r.ok && !r.personagens.some((p) => p.nome === '_Cópia do app'), 'cópia: o PC (listar) não toma a pasta da cópia por personagem');
+  const indice = propriedades.get('COPIA_INDICE');
+  fs.rmSync(path.join(pastaCopia, 'pcnovo001.json'));
+  r = dono('copiaVer', { conhecidas: { pcnovo001: 1 } });
+  ok(r.ok && !r.ids.includes('pcnovo001') && !r.copias.some((c) => c.id === 'pcnovo001'),
+    'cópia: arquivo que sumiu do Drive sai da lista (o aparelho que tem manda de novo)');
+  // O índice cabe numa Propriedade (9 KB): cheio, saem as marcas de apagado mais velhas.
+  const muitos = {};
+  for (let i = 0; i < 200; i++) muitos['apagado' + String(i).padStart(3, '0')] = { v: 1000 + i, a: 1000 + i, apagado: true };
+  propriedades.set('COPIA_INDICE', JSON.stringify(Object.assign(muitos, JSON.parse(indice))));
+  r = dono('copiaSalvar', { id: 'celular03', base: 0, dados: { nome: 'Zé' } });
+  const depois = JSON.parse(propriedades.get('COPIA_INDICE'));
+  ok(r.ok && propriedades.get('COPIA_INDICE').length <= 8500 && depois.celular03 && depois.celular01 && !depois.apagado000 && depois.apagado199,
+    'cópia: índice cheio tira as marcas de apagado mais velhas e guarda o novo', r.erro || String(propriedades.get('COPIA_INDICE').length));
+  propriedades.set('COPIA_INDICE', indice);
 }
 
 // ------------------------------------------------------------------ convite e voz (ElevenLabs)
@@ -721,9 +800,10 @@ function testarConviteEVoz(ok) {
   ok(r.ok && ler('nena_acerta_2.webm') === 'convidado regrava' && /^\[fala:falaaaa2:convidado\]/.test(marca('nena_acerta_2.webm')), 'convite: regravar troca o áudio da fala', r.erro || '');
 
   const proibidas = ['gerar', 'transcrever', 'apagar', 'listar', 'baixar', 'testar', 'conviteCriar', 'conviteAtualizar', 'conviteCancelar',
-    'sincronizar', 'resumo', 'vozVer', 'vozClonar', 'vozDefinir', 'vozFalar', 'vozTrocar', 'vozApagar', 'xyz'];
+    'sincronizar', 'resumo', 'vozVer', 'vozClonar', 'vozDefinir', 'vozFalar', 'vozTrocar', 'vozApagar', 'copiaVer', 'copiaSalvar',
+    'copiaApagar', 'xyz'];
   const passaram = proibidas.filter((acao) => conv(acao, { senha: SENHA, slug: 'nena', tipo: 'audio', arquivo: 'nena_acerta_2.webm', id: 'id1', texto: 'oi',
-    audio: b64('x'), codigo, falas: {}, resumo: 'x', consentimento: true, nome: 'Nena', historia: 'h' }).ok);
+    audio: b64('x'), codigo, falas: {}, resumo: 'x', consentimento: true, nome: 'Nena', historia: 'h', dados: { nome: 'x' }, base: 0 }).ok);
   ok(!passaram.length && fs.existsSync(path.join(pasta, 'nena_acerta_2.webm')) && propriedades.has('CONVITE_' + codigo),
     'convite: o convidado não gera, não apaga, não lista, não baixa, não mexe na voz nem no convite (nem mandando a senha junto)', passaram.join());
   r = chamar({ acao: 'conviteAbrir', convite: 'f'.repeat(32) });
