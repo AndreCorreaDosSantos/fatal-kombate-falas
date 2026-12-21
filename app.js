@@ -2237,7 +2237,7 @@ function vigiarCopias(jaJa) {
 }
 
 function erroDaCopia(x) {
-  if (/Ação desconhecida/.test(x.message)) {
+  if (x.message === PONTE_VELHA || /Ação desconhecida/.test(x.message)) {
     semCopiaNaPonte = true;
     estadoCopia = 'velha';
   } else {
