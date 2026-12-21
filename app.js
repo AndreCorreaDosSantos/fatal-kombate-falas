@@ -2,6 +2,8 @@
 
 // Fatal Kombate - Falas: monta as falas de um lutador novo com a IA e grava cada uma no celular.
 // Tudo que é segredo (chaves das IAs) e o Google Drive ficam na "ponte" (ponte/Codigo.gs, Apps Script).
+// Pelo link de convite (#ponte=<link>&convite=<código>) o app vira o "modo convite": a própria pessoa grava as
+// falas e tira as fotos de UM personagem, sem a senha e sem ver o resto.
 
 const MOMENTOS = [
   { id: 'inicio', nome: 'Início', quando: 'Apresentação, quando ele entra na luta', dica: 'até uns 5 s' },
@@ -20,14 +22,49 @@ const ANGULOS = [
   { id: 'tras', nome: 'Trás', dica: 'De costas para a câmera' },
 ];
 const PEDACO_FOTO = 4 * 1024 * 1024; // pedaço que vai pela ponte quando o envio direto ao Drive não dá
-const VERSAO_PONTE = 4; // a ponte que tem as fotos, as falas do especial e o apagar do Drive
+const VERSAO_PONTE = 6; // a ponte com o convite e a voz da ElevenLabs
 const CHAVE = 'fk-falas-v1';
+const MODO = 'fk-falas-modo'; // '' = app do dono; 'convite:<código>' = aberto pelo link de convite
 const PASTA_RAIZ = 'Fatal Kombate - Falas';
 const ESPERA = ['Chamando o garçom…', 'Servindo a 1ª dose…', 'Enchendo o copinho…', 'Pedindo a saideira…', 'VIRA! VIRA! VIRA!'];
 const DITADO_MAX_S = 180;
 const FALA_MAX_S = 30;
 
 const $ = (id) => document.getElementById(id);
+
+// Link de convite: o app passa para o modo convite. O que é do dono (personagens, senha) fica guardado à parte e
+// volta com "Sair do convite" (⚙). Cada convite guarda o seu estado (CHAVE-convite-<código>).
+let linkDeConviteRuim = false;
+function lerLinkDeConvite() {
+  if (!/(^#|&)convite=/.test(location.hash)) {
+    // Link de configuração do dono (#ponte=..&senha=..): volta ao app do dono.
+    if (/(^#|&)senha=/.test(location.hash)) { try { localStorage.removeItem(MODO); } catch (x) { /* sem localStorage */ } }
+    return;
+  }
+  const q = new URLSearchParams(location.hash.slice(1));
+  const codigo = (q.get('convite') || '').trim().toLowerCase();
+  const url = (q.get('ponte') || '').trim();
+  history.replaceState(null, '', location.pathname + location.search);
+  if (!/^[a-f0-9]{32}$/.test(codigo) || !/^https?:\/\/\S+$/.test(url)) { linkDeConviteRuim = true; return; }
+  try {
+    localStorage.setItem(MODO, 'convite:' + codigo);
+    const k = `${CHAVE}-convite-${codigo}`;
+    let e = {};
+    try { e = JSON.parse(localStorage.getItem(k)) || {}; } catch (x) { e = {}; }
+    e.ajustes = Object.assign(e.ajustes || {}, { ponte: url });
+    localStorage.setItem(k, JSON.stringify(e));
+  } catch (x) { linkDeConviteRuim = true; }
+}
+lerLinkDeConvite();
+const convidado = (() => {
+  try {
+    const m = /^convite:([a-f0-9]{32})$/.exec(localStorage.getItem(MODO) || '');
+    return m ? m[1] : '';
+  } catch (x) { return ''; }
+})();
+const CHAVE_ESTADO = convidado ? `${CHAVE}-convite-${convidado}` : CHAVE;
+document.documentElement.classList.toggle('convidado', !!convidado);
+
 let estado = carregar();
 let ocupado = false;
 let ditado = null;
@@ -38,13 +75,21 @@ let instalar = null;
 
 function carregar() {
   let e = {};
-  try { e = JSON.parse(localStorage.getItem(CHAVE)) || {}; } catch (x) { e = {}; }
+  try { e = JSON.parse(localStorage.getItem(CHAVE_ESTADO)) || {}; } catch (x) { e = {}; }
   e.ajustes = Object.assign({
     ponte: '', senha: '', ia: 'grok', modeloGrok: 'grok-4.7', esforco: 'low', quantas: 4, filtro: true,
+    modeloVoz: 'eleven_v4', estabilidade: 0.5,
   }, e.ajustes || {});
   if (e.ajustes.ia !== 'claude') e.ajustes.ia = 'grok'; // a primeira versão usava o Groq para gerar
   delete e.ajustes.modeloGroq;
   e.personagens = e.personagens || {};
+  if (convidado) {
+    // No convite há um personagem só, o do convite (o nome e as falas vêm da ponte).
+    const pid = 'cv' + convidado;
+    for (const id of Object.keys(e.personagens)) if (id !== pid) delete e.personagens[id];
+    if (!e.personagens[pid]) e.personagens[pid] = { id: pid, nome: '', slug: '', historia: '', extra: '', falas: {}, contador: {}, fotos: {}, pasta: '' };
+    e.atual = pid;
+  }
   for (const p of Object.values(e.personagens)) p.fotos = p.fotos || {};
   if (!e.atual || !e.personagens[e.atual]) {
     const ids = Object.keys(e.personagens);
@@ -56,8 +101,9 @@ function carregar() {
 let esperaGuardar = 0;
 function guardar(jaJa) {
   clearTimeout(esperaGuardar);
-  const f = () => localStorage.setItem(CHAVE, JSON.stringify(estado));
+  const f = () => localStorage.setItem(CHAVE_ESTADO, JSON.stringify(estado));
   if (jaJa) f(); else esperaGuardar = setTimeout(f, 300);
+  if (!convidado) vigiarConvites();
 }
 
 function novoId() {
@@ -72,10 +118,13 @@ function novoPersonagem(e) {
 }
 
 const atual = () => estado.personagens[estado.atual];
-// Já tem áudio gravado ou foto: o nome dos arquivos (slug) não muda mais.
-const temGravacao = (p) => MOMENTOS.some((m) => (p.falas[m.id] || []).some((f) => f.n))
+// Já tem áudio gravado, foto ou convite: o nome dos arquivos (slug) não muda mais.
+const temGravacao = (p) => !!p.convite || MOMENTOS.some((m) => (p.falas[m.id] || []).some((f) => f.n))
   || Object.values(p.fotos || {}).some((f) => f.arquivo);
 const chaveFoto = (pid, angulo) => `foto:${pid}:${angulo}`;
+// O áudio da fala no IndexedDB. No convite vai com o código na frente: o dono abrindo o próprio link no celular
+// dele não mistura com os áudios dele (a fala tem o mesmo id nos dois).
+const chaveDaFala = (f) => (convidado ? `cv:${convidado}:${f.id}` : f.id);
 
 function paraSlug(nome) {
   return nome.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -150,7 +199,9 @@ async function ponte(acao, dados, ajustes) {
   let texto;
   try {
     // Corpo em texto puro: o navegador não faz a consulta prévia (CORS), que o Apps Script não atende.
-    r = await fetch(url, { method: 'POST', body: JSON.stringify(Object.assign({ acao, senha }, dados)), signal: ctl.signal });
+    // No convite vai o código do convite no lugar da senha (a ponte só deixa gravar e mandar fotos).
+    const quem = convidado ? { convite: convidado } : { senha };
+    r = await fetch(url, { method: 'POST', body: JSON.stringify(Object.assign({ acao }, quem, dados)), signal: ctl.signal });
     texto = await r.text();
   } catch (x) {
     if (x.name === 'AbortError') throw erroDeRede('A internet está fraca: a ponte não respondeu a tempo.');
@@ -166,7 +217,15 @@ async function ponte(acao, dados, ajustes) {
   }
   if (!j.ok) {
     if (/^Ação desconhecida/.test(j.erro || '')) throw new Error(PONTE_VELHA);
-    throw new Error(j.erro || 'Erro na ponte.');
+    if (convidado && /senha/i.test(j.erro || '')) {
+      throw new Error('O app de quem te convidou está desatualizado. Avise a pessoa para atualizar a ponte.');
+    }
+    const x = new Error(j.erro || 'Erro na ponte.');
+    if (j.conviteInvalido) {
+      x.conviteInvalido = true;
+      if (convidado) conviteCancelado();
+    }
+    throw x;
   }
   return j;
 }
@@ -215,6 +274,7 @@ function extensao(tipo) {
   if (tipo.includes('ogg')) return 'ogg';
   if (tipo.includes('mp4') || tipo.includes('aac') || tipo.includes('m4a')) return 'm4a';
   if (tipo.includes('wav')) return 'wav';
+  if (tipo.includes('mpeg') || tipo.includes('mp3')) return 'mp3';
   return 'webm';
 }
 
@@ -316,8 +376,11 @@ function desenharTudo() {
   desenharCampos();
   desenharIA();
   desenharFotos();
+  desenharConvite();
+  desenharVoz();
   desenharMomentos();
   desenharRodape();
+  desenharBoasVindas();
   $('aviso-ponte').hidden = !!estado.ajustes.ponte;
 }
 
@@ -338,6 +401,10 @@ function desenharCampos() {
   $('sanfona-historia').open = false; // a história começa sempre fechada (ao abrir o app e ao trocar de personagem)
   momentosAbertos.clear(); // os momentos também
   $('fotos').open = false; // e as fotos
+  $('convite').open = false; // o convite
+  $('voz').open = false; // e a voz
+  $('convite-status').textContent = '';
+  $('voz-status').textContent = '';
   desenharResumoHistoria();
   $('extra').value = p.extra || '';
   desenharSlug();
@@ -355,7 +422,7 @@ function desenharSlug() {
   const p = atual();
   $('slug').textContent = p.slug
     ? `Arquivos: ${p.slug}_<momento>_1.webm… · Drive: ${PASTA_RAIZ}/${p.nome || p.slug}` +
-      (temGravacao(p) ? ' (nome dos arquivos fixo: já tem áudio ou foto)' : '')
+      (temGravacao(p) ? ' (nome dos arquivos fixo: já tem áudio, foto ou convite)' : '')
     : 'Ponha o nome para ver como os arquivos vão se chamar.';
 }
 
@@ -396,13 +463,18 @@ function desenharMomentos() {
   const p = atual();
   const caixa = $('momentos');
   caixa.replaceChildren();
+  if (convidado && p.slug && !MOMENTOS.some((m) => (p.falas[m.id] || []).length)) {
+    caixa.append(el('p', { class: 'cartao dica' }, 'Ainda não tem falas para você gravar. Tire as fotos; quando '
+      + 'quem te convidou puser as falas, elas aparecem aqui.'));
+  }
   for (const m of MOMENTOS) {
     const falas = p.falas[m.id] || [];
+    if (convidado && !falas.length) continue; // o convidado só vê o que tem para gravar
     const lista = el('div', { class: 'lista' });
     if (!falas.length) {
       lista.append(el('p', { class: 'dica' }, 'Nenhuma fala ainda.'));
       // Já tem falas nos outros momentos (por exemplo, gerou antes de o especial existir): gera só este.
-      if (MOMENTOS.some((o) => o.id !== m.id && (p.falas[o.id] || []).length)) {
+      if (!convidado && MOMENTOS.some((o) => o.id !== m.id && (p.falas[o.id] || []).length)) {
         lista.append(el('button', { class: 'botao gerar-momento', 'data-acao': 'mais' }, `✨ Gerar falas do ${m.nome}`));
         if (m.id === 'especial' && (estado.ajustes.versaoPonte || 0) && estado.ajustes.versaoPonte < 3) {
           lista.append(el('p', { class: 'dica erro' }, 'Para o especial a ponte precisa estar na versão 4: '
@@ -416,9 +488,9 @@ function desenharMomentos() {
       el('summary', {},
         el('h2', {}, m.nome),
         el('span', { class: 'momento-resumo' + (r.vazio ? ' vazio' : '') }, r.texto)),
-      el('p', { class: 'quando' }, `${m.quando} · ${m.dica} · arquivos ${p.slug || '…'}_${m.id}_N`),
+      el('p', { class: 'quando' }, convidado ? `${m.quando} · ${m.dica}` : `${m.quando} · ${m.dica} · arquivos ${p.slug || '…'}_${m.id}_N`),
       lista,
-      el('div', { class: 'acoes-momento' },
+      convidado ? null : el('div', { class: 'acoes-momento' },
         el('button', { class: 'botao secundario', 'data-acao': 'trocar' }, '↻ Trocar'),
         el('button', { class: 'botao secundario', 'data-acao': 'mais' }, '+ Mais'),
         el('button', { class: 'botao secundario', 'data-acao': 'minha' }, '✎ Minha fala')));
@@ -438,32 +510,51 @@ function desenharMomentos() {
 function elFala(f) {
   const ta = el('textarea', { class: 'texto', rows: 1, 'aria-label': 'Texto da fala', placeholder: 'Escreva a fala' });
   ta.value = f.texto;
+  if (convidado) ta.readOnly = true; // o convidado lê a fala; o texto é de quem convidou
   const div = el('div', { class: 'fala', 'data-id': f.id },
     ta,
     el('div', { class: 'acoes' },
       el('button', { class: 'gravar', 'data-acao': 'gravar' }),
       el('button', { class: 'ouvir', 'data-acao': 'ouvir', 'aria-label': 'Ouvir' }, '▶'),
-      el('button', { class: 'apagar-drive', 'data-acao': 'apagar-drive', 'aria-label': 'Apagar do Drive', title: 'Apagar do Drive' }, '🗑'),
-      el('button', { class: 'tirar', 'data-acao': 'tirar', 'aria-label': 'Tirar da lista' }, '✕')),
+      convidado ? null : el('button', { class: 'apagar-drive', 'data-acao': 'apagar-drive', 'aria-label': 'Apagar do Drive', title: 'Apagar do Drive' }, '🗑'),
+      convidado ? null : el('button', { class: 'tirar', 'data-acao': 'tirar', 'aria-label': 'Tirar da lista' }, '✕')),
+    // Com a voz dele pronta (ElevenLabs): a IA fala o texto com a voz dele, ou você grava e ela vira a voz dele.
+    convidado ? null : el('div', { class: 'acoes-voz' },
+      el('button', { class: 'voz-ia', 'data-acao': 'voz-ia', title: 'A ElevenLabs fala o texto com a voz dele (gasta créditos)' }, '🗣 Voz da IA'),
+      el('button', { class: 'voz-trocar', 'data-acao': 'voz-trocar', title: 'Você grava e a ElevenLabs troca pela voz dele (gasta créditos)' }, '🔁 Trocar a minha voz')),
     el('div', { class: 'estado' }));
   acertarFala(div, f);
   return div;
 }
 
+// Quem gravou o áudio que está no Drive (a marca que a ponte guarda junto do arquivo).
+const ORIGEM_DO_AUDIO = convidado
+  ? { convidado: 'sua voz', ia: 'voz da IA', troca: 'voz trocada' }
+  : { convidado: 'voz dele', ia: 'voz da IA', troca: 'voz trocada' };
+
 function acertarFala(div, f) {
   div.classList.toggle('salva', f.estado === 'salva');
   div.querySelector('.gravar').textContent = f.n ? '● Regravar' : '● Gravar';
   div.querySelector('.ouvir').hidden = !f.n;
-  div.querySelector('.apagar-drive').hidden = f.estado !== 'salva'; // só o que já está no Drive
+  const apagar = div.querySelector('.apagar-drive');
+  if (apagar) apagar.hidden = f.estado !== 'salva'; // só o que já está no Drive
+  const voz = div.querySelector('.acoes-voz');
+  if (voz) voz.hidden = !atual().voz;
   const est = div.querySelector('.estado');
   est.replaceChildren();
   est.className = 'estado';
   delete est.dataset.acao;
-  if (f.ia) est.append(el('span', { class: 'etiqueta' }, f.ia === 'minha' ? 'sua' : f.ia));
+  if (f.ia && !convidado) est.append(el('span', { class: 'etiqueta' }, f.ia === 'minha' ? 'sua' : f.ia));
+  if (f.n && ORIGEM_DO_AUDIO[f.origem]) est.append(el('span', { class: 'etiqueta origem' }, ORIGEM_DO_AUDIO[f.origem]));
   if (f.estado === 'salva') {
     est.classList.add('bom');
-    est.append(noCelular.has(f.id) ? '☁ No Drive e 📱 no celular: ' + f.arquivo
-      : '☁ Só no Drive: ' + f.arquivo + ' (sem internet não toca)');
+    if (convidado) {
+      est.append(noCelular.has(chaveDaFala(f)) ? '☁ Já foi (e 📱 guardada aqui): ' + f.arquivo
+        : '☁ Já gravada: ' + f.arquivo + ' (está com quem te convidou; dá para regravar)');
+    } else {
+      est.append(noCelular.has(chaveDaFala(f)) ? '☁ No Drive e 📱 no celular: ' + f.arquivo
+        : '☁ Só no Drive: ' + f.arquivo + ' (sem internet não toca)');
+    }
   } else if (f.estado === 'pendente') {
     est.append('📱 Guardado no celular, esperando para ir ao Drive: ' + f.arquivo
       + (f.erro ? ` (${f.erro} Vai sozinho quando der.)` : ''));
@@ -585,10 +676,10 @@ function acertarFoto(div, foto) {
   // Excluir só antes de ir para o Drive (no celular, esperando ou com erro); Enviar quando ainda não pediu;
   // Apagar do Drive quando já está lá.
   const est0 = foto && foto.arquivo ? foto.estado : '';
-  revisao.hidden = !['local', 'pendente', 'erro', 'salva'].includes(est0);
+  revisao.hidden = !['local', 'pendente', 'erro'].concat(convidado ? [] : ['salva']).includes(est0);
   btEnviar.hidden = !['local', 'erro'].includes(est0);
   revisao.querySelector('[data-acao="excluir"]').hidden = !['local', 'pendente', 'erro'].includes(est0);
-  revisao.querySelector('[data-acao="apagar-drive"]').hidden = est0 !== 'salva';
+  revisao.querySelector('[data-acao="apagar-drive"]').hidden = est0 !== 'salva' || !!convidado;
   btEnviar.textContent = foto && foto.estado === 'erro' ? '☁ Enviar de novo' : '☁ Enviar';
   if (!foto || !foto.arquivo) {
     est.textContent = 'Sem foto';
@@ -602,7 +693,7 @@ function acertarFoto(div, foto) {
   if (foto.estado === 'salva') {
     est.classList.add('bom');
     est.textContent = noCelular.has(chaveFoto(estado.atual, div.dataset.a)) ? '☁ No Drive e 📱 no celular: ' + foto.arquivo
-      : '☁ Só no Drive: ' + foto.arquivo + ' (sem internet não abre)';
+      : convidado ? '☁ Já foi: ' + foto.arquivo : '☁ Só no Drive: ' + foto.arquivo + ' (sem internet não abre)';
   } else if (foto.estado === 'enviando') {
     est.textContent = `⇪ Enviando ${foto.progresso || 0}%`;
     barra.hidden = false;
@@ -794,15 +885,16 @@ function desenharRodape() {
   }
   if (nl) partes.push(`${nl} foto(s) só no celular: confira e toque em ☁ Enviar.`);
   const p0 = atual();
-  const audiosAqui = MOMENTOS.reduce((n, m) => n + (p0.falas[m.id] || []).filter((f) => f.n && noCelular.has(f.id)).length, 0);
+  const audiosAqui = MOMENTOS.reduce((n, m) => n + (p0.falas[m.id] || []).filter((f) => f.n && noCelular.has(chaveDaFala(f))).length, 0);
   const fotosAqui = ANGULOS.filter((a) => p0.fotos[a.id] && noCelular.has(chaveFoto(p0.id, a.id))).length;
   const aqui = audiosAqui || fotosAqui
     ? ` 📱 Neste celular (dá para ouvir e ver sem internet): ${[audiosAqui ? plural(audiosAqui, 'áudio', 'áudios') : '',
       fotosAqui ? plural(fotosAqui, 'foto', 'fotos') : ''].filter(Boolean).join(' e ')} de ${p0.nome.trim() || '(sem nome)'}.`
     : '';
-  pend.textContent = (partes.length ? partes.join(' ') : 'Tudo que foi gravado já está no Drive.') + aqui;
+  pend.textContent = (partes.length ? partes.join(' ') : convidado ? 'Tudo que você gravou já foi.' : 'Tudo que foi gravado já está no Drive.') + aqui;
   pend.classList.toggle('erro', partes.length > 0);
   pend.dataset.acao = lista.length ? 'reenviar' : '';
+  desenharBoasVindas(); // no convite, o "N de M falas · N de 4 fotos" de cima
 }
 
 let esperaAviso = 0;
@@ -892,6 +984,69 @@ async function gerar(momentos, modo) {
 
 let gravacao = null;
 
+// Tela de gravar: mostra o texto em letra grande, grava e devolve { blob, mime, duracao } (null se cancelou ou
+// ficou curto demais). Serve para gravar a fala e para gravar a sua voz que vai virar a dele (🔁).
+async function gravarNaTela(titulo, texto) {
+  const tela = $('gravador');
+  const parar = $('gr-parar');
+  const tempo = $('gr-tempo');
+  const nivel = $('gr-nivel');
+  $('gr-momento').textContent = titulo;
+  $('gr-texto').textContent = texto;
+  tempo.textContent = 'Preparando o microfone…';
+  tempo.classList.remove('gravando');
+  nivel.style.width = '0';
+  parar.disabled = true;
+  tela.hidden = false;
+
+  let relogio = 0;
+  let terminar;
+  const fim = new Promise((ok) => { terminar = ok; });
+  const sair = (r) => {
+    clearInterval(relogio);
+    tela.hidden = true;
+    gravacao = null;
+    $('gr-cancelar').onclick = null;
+    parar.onclick = null;
+    terminar(r);
+  };
+  $('gr-cancelar').onclick = () => {
+    if (gravacao && gravacao.cancelar) gravacao.cancelar();
+    sair(null);
+  };
+
+  try {
+    gravacao = {};
+    const g = await comecarGravacao((pico) => { nivel.style.width = Math.min(100, pico * 140) + '%'; });
+    if (tela.hidden) { g.cancelar(); return fim; } // cancelou enquanto o microfone abria
+    gravacao = g;
+  } catch (x) {
+    sair(null);
+    avisar(erroMicrofone(x), true);
+    return fim;
+  }
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+  const g = gravacao;
+  tempo.classList.add('gravando');
+  parar.disabled = false;
+  relogio = setInterval(() => {
+    const seg = (performance.now() - g.inicio) / 1000;
+    tempo.textContent = `● GRAVANDO ${seg.toFixed(1)} s`;
+    if (seg >= FALA_MAX_S) parar.click();
+  }, 100);
+
+  parar.onclick = async () => {
+    parar.disabled = true;
+    const r = await g.parar();
+    if (r.duracao < 0.4 || r.blob.size < 800) { sair(null); avisar('Ficou curto demais. Grave de novo.', true); return; }
+    sair(r);
+  };
+  return fim;
+}
+
+const nomeDoMomento = (m) => (MOMENTOS.find((x) => x.id === m) || { nome: m }).nome;
+
 async function gravarFala(id) {
   const p = atual();
   const achou = acharFala(p, id);
@@ -900,82 +1055,40 @@ async function gravarFala(id) {
   if (!p.slug) { avisar('Ponha o nome do personagem antes de gravar.', true); return; }
   if (!f.texto.trim()) { avisar('Escreva a fala antes de gravar.', true); return; }
   if (!estado.ajustes.ponte) avisar('A ponte não está ligada: o áudio fica no celular até você ligar.', true);
+  const r = await gravarNaTela(`${p.nome} · ${nomeDoMomento(m)}`, f.texto);
+  if (!r) return;
+  await guardarGravacao(p, m, f, r.blob, r.mime, 'app');
+}
 
-  const tela = $('gravador');
-  const parar = $('gr-parar');
-  const tempo = $('gr-tempo');
-  const nivel = $('gr-nivel');
-  $('gr-momento').textContent = `${p.nome} · ${MOMENTOS.find((x) => x.id === m).nome}`;
-  $('gr-texto').textContent = f.texto;
-  tempo.textContent = 'Preparando o microfone…';
-  tempo.classList.remove('gravando');
-  nivel.style.width = '0';
-  parar.disabled = true;
-  tela.hidden = false;
-
-  let relogio = 0;
-  const sair = () => {
-    clearInterval(relogio);
-    tela.hidden = true;
-    gravacao = null;
-    $('gr-cancelar').onclick = null;
-    parar.onclick = null;
-  };
-  $('gr-cancelar').onclick = () => {
-    if (gravacao && gravacao.cancelar) gravacao.cancelar();
-    sair();
-  };
-
+// Guarda o áudio da fala no celular (IndexedDB) e põe na fila do Drive: a gravação do microfone, a voz da IA
+// (origem "ia") ou a sua voz trocada pela dele ("troca"). É ele que vai para o Drive, agora ou quando tiver
+// internet. No convite, tudo que sai daqui é gravação da própria pessoa.
+async function guardarGravacao(p, m, f, blob, mime, origem) {
+  const versao = (f.versao || 0) + 1;
   try {
-    gravacao = {};
-    const g = await comecarGravacao((pico) => { nivel.style.width = Math.min(100, pico * 140) + '%'; });
-    if (tela.hidden) { g.cancelar(); return; } // cancelou enquanto o microfone abria
-    gravacao = g;
+    await guardarAudio(chaveDaFala(f), { blob, mime, versao });
   } catch (x) {
-    sair();
-    avisar(erroMicrofone(x), true);
-    return;
+    avisar('Não deu para guardar o áudio no celular (falta espaço?): ' + ((x && x.message) || x), true);
+    return false;
   }
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-
-  const g = gravacao;
-  tempo.classList.add('gravando');
-  parar.disabled = false;
-  relogio = setInterval(() => {
-    const s = (performance.now() - g.inicio) / 1000;
-    tempo.textContent = `● GRAVANDO ${s.toFixed(1)} s`;
-    if (s >= FALA_MAX_S) parar.click();
-  }, 100);
-
-  parar.onclick = async () => {
-    parar.disabled = true;
-    const r = await g.parar();
-    sair();
-    if (r.duracao < 0.4 || r.blob.size < 800) { avisar('Ficou curto demais. Grave de novo.', true); return; }
-    // Primeiro guarda o áudio no celular (IndexedDB): é ele que vai para o Drive, agora ou quando tiver internet.
-    const versao = (f.versao || 0) + 1;
-    try {
-      await guardarAudio(f.id, { blob: r.blob, mime: r.mime, versao });
-    } catch (x) {
-      avisar('Não deu para guardar o áudio no celular (falta espaço?): ' + ((x && x.message) || x), true);
-      return;
-    }
-    if (f.n == null) {
-      p.contador[m] = (p.contador[m] || 0) + 1;
-      f.n = p.contador[m];
-    }
-    f.ext = extensao(r.mime);
-    f.arquivo = `${p.slug}_${m}_${f.n}.${f.ext}`;
-    f.fixa = true;
-    f.estado = 'pendente';
-    f.erro = '';
-    f.versao = versao;
-    guardar(true);
-    redesenharFala(f);
-    desenharSlug();
-    desenharRodape();
-    enviarPendentes();
-  };
+  if (f.n == null) {
+    p.contador[m] = (p.contador[m] || 0) + 1;
+    f.n = p.contador[m];
+  }
+  f.ext = extensao(mime);
+  f.arquivo = `${p.slug}_${m}_${f.n}.${f.ext}`;
+  f.fixa = true;
+  f.estado = 'pendente';
+  f.erro = '';
+  f.versao = versao;
+  f.origem = convidado ? 'convidado' : origem;
+  guardar(true);
+  redesenharFala(f);
+  desenharSlug();
+  desenharRodape();
+  desenharBoasVindas();
+  enviarPendentes();
+  return true;
 }
 
 // Tira o áudio do Drive (vai para a lixeira de lá, que guarda por 30 dias). A fala continua na lista, sem
@@ -989,11 +1102,13 @@ async function apagarFalaDoDrive(p, m, f, botao) {
     const r = await ponte('apagar', {
       tipo: 'audio', personagem: p.nome.trim() || p.slug, slug: p.slug, arquivo: f.arquivo, resumo: resumo(p, f.id),
     });
-    await apagarAudio(f.id).catch(() => {});
+    await apagarAudio(chaveDaFala(f)).catch(() => {});
     f.n = null;
     f.arquivo = '';
     f.url = '';
     f.erro = '';
+    f.origem = '';
+    f.salvaEm = 0;
     f.estado = 'nova';
     guardar(true);
     redesenharFala(f);
@@ -1043,18 +1158,28 @@ async function enviarPendentes() {
         for (const m of MOMENTOS) {
           for (const f of p.falas[m.id] || []) {
             if (f.estado !== 'pendente' && f.estado !== 'erro') continue;
-            const audio = await lerAudio(f.id);
+            const audio = await lerAudio(chaveDaFala(f));
             if (!audio) { f.estado = 'erro'; f.erro = 'o áudio sumiu do celular, grave de novo.'; redesenharFala(f); continue; }
             algum = true;
             f.estado = 'enviando';
             redesenharFala(f);
             try {
-              const r = await ponte('salvar', {
+              const dados = {
                 personagem: p.nome.trim() || p.slug, slug: p.slug, arquivo: f.arquivo, mime: audio.mime,
-                momento: m.id, texto: f.texto, audio: await base64(audio.blob), resumo: resumo(p),
-              });
-              f.url = r.url;
-              p.pasta = r.pasta;
+                momento: m.id, texto: f.texto, fala: f.id, origem: f.origem || 'app', audio: await base64(audio.blob),
+              };
+              if (!convidado) dados.resumo = resumo(p); // o resumo das falas é do dono
+              const r = await ponte('salvar', dados);
+              if (r.url) f.url = r.url;
+              if (r.pasta) p.pasta = r.pasta;
+              // Outro celular (o do convidado, por exemplo) já tinha usado esse número: a ponte deu o próximo livre.
+              if (r.arquivo && r.arquivo !== f.arquivo && (f.versao || 0) === (audio.versao || 0)) {
+                f.arquivo = r.arquivo;
+                f.n = r.n;
+                f.ext = extensao(audio.mime);
+              }
+              if (r.n && r.n > (p.contador[m.id] || 0)) p.contador[m.id] = r.n;
+              if (r.modificado) f.salvaEm = r.modificado;
               // Regravou enquanto enviava: manda a versão nova na próxima volta.
               f.estado = (f.versao || 0) === (audio.versao || 0) ? 'salva' : 'pendente';
               f.erro = '';
@@ -1215,8 +1340,9 @@ async function mandarFoto(p, angulo, foto, dados) {
   }
   andou(total);
   const fim = await ponte('fotoPronta', Object.assign({ id }, base));
-  foto.url = fim.url;
+  foto.url = fim.url || '';
   foto.sessao = '';
+  if (fim.modificado) foto.modificado = fim.modificado;
   if (fim.pasta) p.pasta = fim.pasta;
 }
 
@@ -1246,6 +1372,661 @@ function mandarDireto(url, blob, aoAndar) {
 function enviarTudo() {
   enviarPendentes();
   enviarFotos();
+  if (!convidado) atualizarConvites();
+}
+
+// ------------------------------------------------------------------ convite (link para a pessoa gravar)
+//
+// O dono cria um link por personagem. Quem abre o link vê só as falas dele, grava com a própria voz e tira as
+// fotos; a ponte só deixa o convite gravar e mandar fotos daquele personagem. Mudou as falas aqui? O convite
+// recebe a lista nova sozinho (vigiarConvites). O que a pessoa gravou aparece aqui em "Ver o que chegou".
+
+function falasDoConvite(p) {
+  const falas = {};
+  for (const m of MOMENTOS) {
+    falas[m.id] = (p.falas[m.id] || []).filter((f) => f.texto.trim()).map((f) => {
+      const item = { id: f.id, texto: f.texto.trim() };
+      if (f.estado === 'salva' && f.arquivo) item.arquivo = f.arquivo; // áudio antigo, sem a marca da fala no Drive
+      return item;
+    });
+  }
+  return falas;
+}
+
+const dadosDoConvite = (p) => ({ slug: p.slug, personagem: p.nome.trim() || p.slug, falas: falasDoConvite(p), contador: p.contador || {} });
+const linkDoConvite = (p) => location.origin + location.pathname
+  + '#ponte=' + encodeURIComponent(estado.ajustes.ponte) + '&convite=' + p.convite.codigo;
+
+let esperaConvites = 0;
+function vigiarConvites() {
+  clearTimeout(esperaConvites);
+  esperaConvites = setTimeout(atualizarConvites, 2500);
+}
+
+let atualizandoConvites = false;
+async function atualizarConvites() {
+  if (convidado || atualizandoConvites || !estado.ajustes.ponte || !navigator.onLine) return;
+  atualizandoConvites = true;
+  try {
+    for (const p of Object.values(estado.personagens)) {
+      if (!p.convite) continue;
+      const dados = dadosDoConvite(p);
+      const assinatura = JSON.stringify(dados);
+      if (assinatura === p.convite.enviado) continue;
+      try {
+        const r = await ponte('conviteAtualizar', Object.assign({ codigo: p.convite.codigo }, dados));
+        if (r.cancelado) delete p.convite; // cancelado em outro lugar: o app esquece dele
+        else { p.convite.enviado = assinatura; p.convite.erro = ''; }
+      } catch (x) {
+        if (x.rede) { agendarReenvio(); break; }
+        p.convite.erro = x.message;
+      }
+      localStorage.setItem(CHAVE_ESTADO, JSON.stringify(estado));
+      if (p.id === estado.atual) desenharConvite();
+    }
+  } finally {
+    atualizandoConvites = false;
+  }
+}
+
+function desenharConvite() {
+  if (convidado) return;
+  const p = atual();
+  const corpo = $('convite-corpo');
+  const resumoConvite = $('resumo-convite');
+  resumoConvite.textContent = p.convite ? 'link aberto' : 'sem link';
+  resumoConvite.classList.toggle('vazio', !p.convite);
+  corpo.replaceChildren();
+  if (!p.convite) {
+    corpo.append(el('div', { class: 'convite-botoes' }, el('button', { class: 'botao', 'data-acao': 'criar' }, '🔗 Criar link de convite')));
+    return;
+  }
+  const entrada = el('input', { type: 'text', class: 'convite-link', readonly: true, 'aria-label': 'Link de convite' });
+  entrada.value = linkDoConvite(p);
+  corpo.append(entrada,
+    el('p', { class: 'dica' }, `Quem tiver este link grava as falas de ${p.nome.trim() || p.slug}: mande só para a própria pessoa.`),
+    el('p', { class: 'dica erro', hidden: !p.convite.erro }, 'O convite não recebeu as falas novas: ' + (p.convite.erro || '')),
+    el('div', { class: 'convite-botoes' },
+      el('button', { class: 'botao', 'data-acao': 'copiar' }, '📋 Copiar'),
+      navigator.share ? el('button', { class: 'botao', 'data-acao': 'mandar' }, '📤 Mandar') : null,
+      el('button', { class: 'botao secundario', 'data-acao': 'chegou' }, '🔄 Ver o que chegou'),
+      el('button', { class: 'botao perigo', 'data-acao': 'cancelar' }, '✕ Cancelar o link')));
+}
+
+function statusConvite(texto, tipo) {
+  const st = $('convite-status');
+  st.className = 'status' + (tipo ? ' ' + tipo : '');
+  st.textContent = texto;
+}
+
+async function criarConvite(botao) {
+  const p = atual();
+  if (!p.nome.trim() || !p.slug) { avisar('Ponha o nome do personagem antes do convite.', true); $('nome').focus(); return; }
+  if (!estado.ajustes.ponte) { avisar('Ligue a ponte em Ajustes (⚙) antes do convite.', true); return; }
+  if (!MOMENTOS.some((m) => (p.falas[m.id] || []).some((f) => f.texto.trim()))
+    && !confirm('Ainda não tem falas. Criar o link assim mesmo? A pessoa já pode tirar as fotos, e as falas aparecem lá quando você puser aqui.')) return;
+  botao.disabled = true;
+  statusConvite('Criando o link…');
+  try {
+    const dados = dadosDoConvite(p);
+    const r = await ponte('conviteCriar', dados);
+    p.convite = { codigo: r.convite, criado: Date.now(), enviado: JSON.stringify(dados), erro: '' };
+    guardar(true);
+    desenharConvite();
+    desenharSlug();
+    statusConvite('Link pronto! Copie ou mande para a pessoa.', 'bom');
+  } catch (x) {
+    statusConvite(x.message, 'erro');
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+async function copiarConvite() {
+  const link = linkDoConvite(atual());
+  try {
+    await navigator.clipboard.writeText(link);
+  } catch (x) {
+    const entrada = document.querySelector('#convite-corpo .convite-link');
+    entrada.select();
+    document.execCommand('copy');
+  }
+  avisar('Link copiado. Mande só para a própria pessoa.');
+}
+
+async function cancelarConvite(botao) {
+  const p = atual();
+  if (!p.convite) return;
+  if (!confirm(`Cancelar o link de ${p.nome.trim() || p.slug}?\n\nQuem tiver o link não grava mais nada. O que já chegou continua no Drive.`)) return;
+  botao.disabled = true;
+  statusConvite('Cancelando…');
+  try {
+    await ponte('conviteCancelar', { codigo: p.convite.codigo, slug: p.slug });
+    delete p.convite;
+    guardar(true);
+    desenharConvite();
+    desenharSlug();
+    statusConvite('Link cancelado.', 'bom');
+  } catch (x) {
+    statusConvite('Não deu para cancelar: ' + x.message, 'erro');
+    botao.disabled = false;
+  }
+}
+
+// ------------------------------------------------------------------ sincronizar (o que chegou no Drive)
+//
+// Pergunta à ponte o que está no Drive do personagem: os áudios (de qual fala e quem gravou), as fotos, a voz da
+// ElevenLabs e o convite. O que a pessoa gravou pelo convite entra aqui como "salva" (☁ só no Drive).
+
+let sincronizando = false;
+const ultimaSincronia = {};
+const NA_FILA = ['pendente', 'erro', 'enviando'];
+const maisNovo = (drive, aqui) => !aqui || drive > aqui + 5000; // 5 s de folga entre o que a ponte disse e o Drive
+
+async function sincronizar(p, o) {
+  o = o || {};
+  if (convidado || !p || !p.slug || !estado.ajustes.ponte || sincronizando) return null;
+  if (o.seNaoFez && Date.now() - (ultimaSincronia[p.id] || 0) < 60000) return null;
+  sincronizando = true;
+  ultimaSincronia[p.id] = Date.now();
+  try {
+    const r = await ponte('sincronizar', { slug: p.slug, personagem: p.nome.trim() || p.slug });
+    const chegou = await adotarDoDrive(p, r);
+    if (p.id === estado.atual) {
+      desenharMomentos();
+      desenharFotos();
+      desenharConvite();
+      desenharVoz();
+      desenharSlug();
+    }
+    desenharRodape();
+    return chegou;
+  } catch (x) {
+    if (!o.silencioso) throw x;
+    return null;
+  } finally {
+    sincronizando = false;
+  }
+}
+
+async function adotarDoDrive(p, r) {
+  let audios = 0;
+  let fotos = 0;
+  let mudou = false;
+  for (const a of r.audios || []) {
+    if (a.n > (p.contador[a.momento] || 0)) { p.contador[a.momento] = a.n; mudou = true; }
+    const achou = a.fala ? acharFala(p, a.fala) : null;
+    if (!achou || NA_FILA.includes(achou.f.estado)) continue; // a daqui ainda vai subir: ela ganha
+    const f = achou.f;
+    if (f.estado === 'salva' && f.arquivo === a.arquivo && (!f.salvaEm || !maisNovo(a.modificado, f.salvaEm))) {
+      // O mesmo áudio (ou um de antes da marca, sem a hora guardada aqui): só anota o que faltava.
+      if (!f.salvaEm) f.salvaEm = a.modificado;
+      if (a.url) f.url = a.url;
+      if (!f.origem) f.origem = a.origem || 'app';
+      continue;
+    }
+    // Áudio novo no Drive para esta fala (a pessoa gravou pelo convite, ou outro celular): o daqui fica velho.
+    await apagarAudio(chaveDaFala(f)).catch(() => {});
+    Object.assign(f, {
+      n: a.n, arquivo: a.arquivo, ext: a.arquivo.split('.').pop(), url: a.url || '', estado: 'salva', erro: '',
+      origem: a.origem || 'app', salvaEm: a.modificado, fixa: true,
+    });
+    audios++;
+  }
+  for (const ang of ANGULOS) {
+    const d = (r.fotos || {})[ang.id];
+    const foto = p.fotos[ang.id];
+    if (!d || (foto && foto.estado !== 'salva')) continue; // a daqui ainda não foi: ela ganha
+    if (foto && foto.arquivo === d.arquivo && (!foto.modificado || !maisNovo(d.modificado, foto.modificado))) {
+      foto.url = d.url || foto.url;
+      if (!foto.modificado) foto.modificado = d.modificado;
+      continue;
+    }
+    const chave = chaveFoto(p.id, ang.id);
+    await apagarAudio(chave).catch(() => {});
+    if (urlsFotos.has(chave)) { URL.revokeObjectURL(urlsFotos.get(chave)); urlsFotos.delete(chave); }
+    p.fotos[ang.id] = {
+      arquivo: d.arquivo, tipo: '', tamanho: d.tamanho || 0, versao: (foto && foto.versao) || 0, estado: 'salva', erro: '',
+      progresso: 0, sessao: '', sessaoVersao: 0, url: d.url || '', largura: 0, altura: 0, modificado: d.modificado,
+    };
+    fotos++;
+  }
+  if (r.pasta) p.pasta = r.pasta;
+  p.voz = r.voz || null;
+  if (r.convite && (!p.convite || p.convite.codigo !== r.convite)) {
+    // Convite criado em outro celular: este passa a mostrar o link (e só manda falas novas quando você mexer).
+    p.convite = { codigo: r.convite, criado: Date.now(), enviado: JSON.stringify(dadosDoConvite(p)), erro: '' };
+  } else if (!r.convite && p.convite) {
+    delete p.convite; // cancelado em outro lugar
+  }
+  guardar(true);
+  if ((audios || mudou) && p.nome.trim()) {
+    // O resumo <slug>_falas.txt no Drive passa a listar o que chegou.
+    ponte('resumo', { slug: p.slug, personagem: p.nome.trim(), resumo: resumo(p) }).catch(() => {});
+  }
+  return { audios, fotos };
+}
+
+function textoDoQueChegou(c) {
+  const partes = [c.audios ? `${c.audios} áudio${c.audios > 1 ? 's' : ''}` : '', c.fotos ? `${c.fotos} foto${c.fotos > 1 ? 's' : ''}` : '']
+    .filter(Boolean);
+  return partes.length ? `Chegou: ${partes.join(' e ')} (☁ no Drive).` : 'Nada novo no Drive.';
+}
+
+async function verOQueChegou(botao) {
+  const p = atual();
+  if (botao) botao.disabled = true;
+  statusConvite('Olhando o Drive…');
+  try {
+    const c = await sincronizar(p);
+    statusConvite(c ? textoDoQueChegou(c) : 'Já está olhando o Drive; tente de novo em instantes.', c && (c.audios || c.fotos) ? 'bom' : '');
+  } catch (x) {
+    statusConvite(x.message, 'erro');
+  } finally {
+    if (botao) botao.disabled = false;
+  }
+}
+
+// ------------------------------------------------------------------ modo convite (o celular de quem foi convidado)
+
+let abrindoConvite = false;
+let ultimaAbertura = 0;
+
+async function abrirConvite(o) {
+  o = o || {};
+  if (!convidado || abrindoConvite || document.documentElement.classList.contains('convite-cancelado')) return;
+  if (o.seNaoFez && Date.now() - ultimaAbertura < 30000) return;
+  abrindoConvite = true;
+  ultimaAbertura = Date.now();
+  const st = $('bv-status');
+  if (!atual().slug) { st.className = 'status'; st.textContent = 'Carregando as falas…'; }
+  try {
+    const r = await ponte('conviteAbrir', {});
+    const p = atual();
+    p.nome = r.nome;
+    p.slug = r.slug;
+    let perdidas = 0;
+    for (const m of MOMENTOS) {
+      const velhas = p.falas[m.id] || [];
+      const novas = [];
+      for (const d of r.falas[m.id] || []) {
+        const f = velhas.find((x) => x.id === d.id) || { id: d.id, n: null, estado: 'nova', fixa: true };
+        f.texto = d.texto;
+        if (!NA_FILA.includes(f.estado)) {
+          if (d.arquivo) {
+            if (f.arquivo !== d.arquivo || (f.salvaEm && maisNovo(d.modificado, f.salvaEm))) {
+              await apagarAudio(chaveDaFala(f)).catch(() => {}); // alguém regravou: a daqui ficou velha
+            }
+            Object.assign(f, { n: d.n, arquivo: d.arquivo, ext: d.arquivo.split('.').pop(), estado: 'salva', erro: '', origem: d.origem, salvaEm: d.modificado });
+          } else if (f.estado === 'salva') {
+            // Quem te convidou tirou o áudio do Drive: a fala volta a esperar gravação.
+            await apagarAudio(chaveDaFala(f)).catch(() => {});
+            Object.assign(f, { n: null, arquivo: '', estado: 'nova', erro: '', origem: '', salvaEm: 0 });
+          }
+        }
+        novas.push(f);
+      }
+      for (const f of velhas) {
+        if (novas.includes(f)) continue;
+        if (NA_FILA.includes(f.estado)) perdidas++;
+        await apagarAudio(chaveDaFala(f)).catch(() => {}); // a fala saiu da lista
+      }
+      p.falas[m.id] = novas;
+      p.contador[m.id] = Math.max(p.contador[m.id] || 0, (r.contador || {})[m.id] || 0);
+    }
+    for (const ang of ANGULOS) {
+      const d = (r.fotos || {})[ang.id];
+      const foto = p.fotos[ang.id];
+      if (foto && foto.estado !== 'salva') continue; // a daqui ainda não foi
+      if (!d) { if (foto) delete p.fotos[ang.id]; continue; }
+      if (foto && foto.arquivo === d.arquivo && (!foto.modificado || !maisNovo(d.modificado, foto.modificado))) continue;
+      await apagarAudio(chaveFoto(p.id, ang.id)).catch(() => {});
+      p.fotos[ang.id] = {
+        arquivo: d.arquivo, tipo: '', tamanho: d.tamanho || 0, versao: (foto && foto.versao) || 0, estado: 'salva', erro: '',
+        progresso: 0, sessao: '', sessaoVersao: 0, url: '', largura: 0, altura: 0, modificado: d.modificado,
+      };
+    }
+    guardar(true);
+    st.className = 'status';
+    desenharMomentos();
+    desenharFotos();
+    desenharRodape();
+    desenharBoasVindas();
+    if (perdidas) avisar(`${perdidas} gravação(ões) de falas que saíram da lista não vão mais.`, true);
+    enviarTudo();
+  } catch (x) {
+    if (x.conviteInvalido) return;
+    st.className = 'status erro';
+    st.textContent = x.rede
+      ? (atual().slug ? 'Sem internet agora: dá para gravar; vai sozinho quando ela voltar.' : 'Sem internet: abra o link de novo quando tiver internet.')
+      : x.message;
+  } finally {
+    abrindoConvite = false;
+  }
+}
+
+function desenharBoasVindas() {
+  if (!convidado || document.documentElement.classList.contains('convite-cancelado')) return;
+  const p = atual();
+  document.querySelectorAll('.bv-nome').forEach((b) => { b.textContent = p.nome || 'um lutador'; });
+  if (!p.slug) return; // ainda carregando
+  $('bv-titulo').textContent = `Falas de ${p.nome}`;
+  const st = $('bv-status');
+  if (st.classList.contains('erro')) return;
+  const falas = MOMENTOS.flatMap((m) => p.falas[m.id] || []);
+  const gravadas = falas.filter((f) => f.n).length;
+  const fotos = ANGULOS.filter((a) => p.fotos[a.id] && p.fotos[a.id].arquivo).length;
+  st.className = 'status' + (gravadas === falas.length && fotos === ANGULOS.length ? ' bom' : '');
+  st.textContent = `${gravadas} de ${falas.length} fala${falas.length === 1 ? '' : 's'} gravada${gravadas === 1 ? '' : 's'} · ${fotos} de ${ANGULOS.length} fotos`;
+}
+
+function conviteCancelado() {
+  document.documentElement.classList.add('convite-cancelado');
+  $('boas-vindas').classList.add('cancelado');
+  $('bv-titulo').textContent = 'Este convite acabou';
+  $('bv-texto').replaceChildren(el('p', {}, 'Este link de convite não vale mais (quem te mandou cancelou ou fez outro). '
+    + 'Peça um link novo para a pessoa.'));
+  $('bv-status').textContent = '';
+}
+
+// ------------------------------------------------------------------ voz (ElevenLabs)
+//
+// A voz do personagem fica na ponte (VOZ_<slug>): clonada das gravações dele ou escolhida pelo ID. Com ela, cada
+// fala ganha "🗣 Voz da IA" (a ElevenLabs fala o texto) e "🔁 Trocar a minha voz" (você grava e ela troca pela
+// dele). Sempre dá para ouvir antes; só vai para o Drive o que você escolher. Gasta créditos da ElevenLabs.
+
+const MODELOS = {
+  eleven_v4: 'v4', eleven_v3: 'v3', eleven_multilingual_v2: 'Multilingual v2', eleven_flash_v2_5: 'Flash 2.5',
+  eleven_voice_changer_v2: 'Voice Changer v2', eleven_multilingual_sts_v2: 'Speech to Speech',
+};
+
+function statusVoz(texto, tipo) {
+  const st = $('voz-status');
+  st.className = 'status' + (tipo ? ' ' + tipo : '');
+  st.textContent = texto;
+}
+
+function desenharVoz() {
+  if (convidado) return;
+  const p = atual();
+  const corpo = $('voz-corpo');
+  const v = p.voz;
+  const resumoVoz = $('resumo-voz');
+  resumoVoz.textContent = v ? (v.clonada ? 'clonada' : 'da ElevenLabs') : p.voz === null ? 'sem voz' : 'abra para ver';
+  resumoVoz.classList.toggle('vazio', !v);
+  corpo.replaceChildren();
+  if (!p.slug) { corpo.append(el('p', { class: 'dica' }, 'Ponha o nome do personagem primeiro.')); return; }
+  if (v) {
+    const como = v.clonada
+      ? `clonada de ${v.gravacoes || '?'} gravaç${v.gravacoes === 1 ? 'ão' : 'ões'} em ${new Date(v.quando).toLocaleDateString('pt-BR')}`
+      : 'uma voz da ElevenLabs, escolhida pelo ID';
+    corpo.append(el('p', { class: 'voz-estado' }, 'Voz: ', el('b', {}, v.nome || v.id), ` (${como}).`));
+  } else {
+    corpo.append(el('p', { class: 'voz-estado' }, p.voz === null
+      ? 'Ainda sem voz. Clone a voz dele com as gravações que já estão no Drive (as que ele mesmo gravou pelo convite são as melhores), ou use uma voz da ElevenLabs pelo ID.'
+      : 'Olhando a voz dele na ponte…'));
+  }
+  corpo.append(el('div', { class: 'voz-botoes' },
+    el('button', { class: 'botao', 'data-acao': 'clonar' }, v && v.clonada ? '🧬 Clonar de novo' : '🧬 Clonar a voz dele'),
+    el('button', { class: 'botao secundario', 'data-acao': 'id' }, v ? '🆔 Usar outro ID' : '🆔 Usar voz pelo ID'),
+    v ? el('button', { class: 'botao perigo', 'data-acao': 'tirar' }, '✕ Tirar a voz') : null));
+}
+
+// Muda a voz do personagem: as falas mostram ou escondem os botões de voz.
+function vozMudou(p, voz) {
+  p.voz = voz;
+  guardar(true);
+  if (p.id === estado.atual) {
+    desenharVoz();
+    document.querySelectorAll('#momentos .fala').forEach((div) => {
+      const achou = acharFala(p, div.dataset.id);
+      if (achou) acertarFala(div, achou.f);
+    });
+  }
+}
+
+async function abrirVoz() {
+  const p = atual();
+  if (!p.slug || !estado.ajustes.ponte) return;
+  try {
+    await sincronizar(p);
+  } catch (x) {
+    statusVoz(x.message, 'erro');
+  }
+}
+
+let clonarDe = null;
+
+async function abrirClonar() {
+  const p = atual();
+  if (!estado.ajustes.ponte) { avisar('Ligue a ponte em Ajustes (⚙).', true); return; }
+  clonarDe = p;
+  const lista = $('cl-lista');
+  lista.replaceChildren(el('p', { class: 'dica' }, 'Procurando as gravações dele no Drive…'));
+  $('cl-consentimento').checked = false;
+  $('cl-status').className = 'status';
+  $('cl-status').textContent = '';
+  $('cl-clonar').disabled = true;
+  $('dlg-clonar').showModal();
+  try {
+    const r = await ponte('vozClonar', { slug: p.slug, personagem: p.nome.trim() || p.slug, listar: true });
+    if (clonarDe !== p) return;
+    lista.replaceChildren();
+    if (!r.arquivos.length) {
+      lista.append(el('p', { class: 'dica' }, 'Ainda não tem gravação dele no Drive. Grave algumas falas (ou mande o convite para ele gravar) primeiro.'));
+      return;
+    }
+    r.arquivos.forEach((a, i) => {
+      const quem = a.origem === 'convidado' ? 'ele mesmo, pelo convite' : 'gravada no app';
+      lista.append(el('label', { class: 'marcar' },
+        el('input', { type: 'checkbox', value: a.arquivo, checked: i < r.maximo }),
+        el('span', {}, a.arquivo, ' ', el('small', {}, `${nomeDoMomento(a.momento)} · ${quem} · ${Math.max(1, Math.round(a.tamanho / 1024))} KB`))));
+    });
+    $('cl-clonar').disabled = false;
+  } catch (x) {
+    lista.replaceChildren(el('p', { class: 'dica erro' }, x.message));
+  }
+}
+
+async function clonar() {
+  const p = clonarDe;
+  const st = $('cl-status');
+  const arquivos = [...$('cl-lista').querySelectorAll('input:checked')].map((c) => c.value);
+  st.className = 'status erro';
+  if (!p || !arquivos.length) { st.textContent = 'Escolha pelo menos uma gravação.'; return; }
+  if (arquivos.length > 25) { st.textContent = 'No máximo 25 gravações.'; return; }
+  if (!$('cl-consentimento').checked) { st.textContent = 'Marque que a pessoa concordou (sem isso não clona).'; return; }
+  $('cl-clonar').disabled = true;
+  st.className = 'status';
+  st.textContent = 'Clonando a voz na ElevenLabs… (leva alguns segundos)';
+  try {
+    const r = await ponte('vozClonar', {
+      slug: p.slug, personagem: p.nome.trim() || p.slug, arquivos, consentimento: true, tirarRuido: $('cl-ruido').checked,
+    });
+    $('dlg-clonar').close();
+    vozMudou(p, r.voz);
+    avisar(r.verificar ? 'Voz clonada, mas a ElevenLabs pede para verificar a voz no site dela antes de usar.'
+      : 'Voz clonada! Agora cada fala tem 🗣 Voz da IA e 🔁 Trocar a minha voz.');
+  } catch (x) {
+    st.className = 'status erro';
+    st.textContent = x.message;
+    $('cl-clonar').disabled = false;
+  }
+}
+
+async function usarVozPeloId(botao) {
+  const p = atual();
+  const id = (prompt('Cole o "Voice ID" da voz na ElevenLabs (no site, em Voices, abra a voz e copie o ID):') || '').trim();
+  if (!id) return;
+  botao.disabled = true;
+  statusVoz('Conferindo a voz na ElevenLabs…');
+  try {
+    const r = await ponte('vozDefinir', { slug: p.slug, voz: id });
+    vozMudou(p, r.voz);
+    statusVoz(`Pronto: ${r.voz.nome}.`, 'bom');
+  } catch (x) {
+    statusVoz(x.message, 'erro');
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+async function tirarVoz(botao) {
+  const p = atual();
+  const v = p.voz;
+  if (!v) return;
+  const pergunta = v.clonada
+    ? `Tirar a voz de ${p.nome}? A voz clonada sai também da sua conta da ElevenLabs. Os áudios que já estão no Drive continuam.`
+    : `Tirar a voz de ${p.nome}? (A voz continua na ElevenLabs; só deixa de ser a dele aqui.)`;
+  if (!confirm(pergunta)) return;
+  botao.disabled = true;
+  statusVoz('Tirando a voz…');
+  try {
+    await ponte('vozApagar', { slug: p.slug });
+    vozMudou(p, null);
+    statusVoz('Voz tirada.', 'bom');
+  } catch (x) {
+    statusVoz(x.message, 'erro');
+    botao.disabled = false;
+  }
+}
+
+// --------- prévia: ouvir a voz da IA ou a sua voz trocada antes de usar
+
+let previa = null; // { p, m, f, modo: 'ia' | 'troca', original, blob, mime, vez }
+
+function tocar(blob) {
+  if (tocando) { tocando.pause(); URL.revokeObjectURL(tocando.src); }
+  tocando = new Audio(URL.createObjectURL(blob));
+  tocando.play().catch((x) => avisar('Não deu para tocar: ' + x.message, true));
+}
+
+function blobDeBase64(b64, tipo) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: tipo });
+}
+
+// A sua gravação vira WAV 44,1 kHz mono (16 bits): é o formato que a troca de voz da ElevenLabs sempre aceita.
+async function paraWav(blob) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new Ctx();
+  let som;
+  try { som = await ctx.decodeAudioData(await blob.arrayBuffer()); } finally { ctx.close().catch(() => {}); }
+  const taxa = 44100;
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(som.duration * taxa)), taxa);
+  const fonte = off.createBufferSource();
+  fonte.buffer = som;
+  fonte.connect(off.destination);
+  fonte.start();
+  const mono = (await off.startRendering()).getChannelData(0);
+  const dv = new DataView(new ArrayBuffer(44 + mono.length * 2));
+  const txt = (o, t) => { for (let i = 0; i < t.length; i++) dv.setUint8(o + i, t.charCodeAt(i)); };
+  txt(0, 'RIFF');
+  dv.setUint32(4, 36 + mono.length * 2, true);
+  txt(8, 'WAVE');
+  txt(12, 'fmt ');
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true);
+  dv.setUint16(22, 1, true);
+  dv.setUint32(24, taxa, true);
+  dv.setUint32(28, taxa * 2, true);
+  dv.setUint16(32, 2, true);
+  dv.setUint16(34, 16, true);
+  txt(36, 'data');
+  dv.setUint32(40, mono.length * 2, true);
+  for (let i = 0; i < mono.length; i++) {
+    const v = Math.max(-1, Math.min(1, mono[i]));
+    dv.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  return new Blob([dv], { type: 'audio/wav' });
+}
+
+function abrirPrevia(p, m, f, modo, original) {
+  previa = { p, m, f, modo, original, blob: null, mime: '', vez: 0 };
+  $('pv-momento').textContent = `${p.nome} · ${nomeDoMomento(m)} · ${modo === 'ia' ? 'voz da IA' : 'sua voz trocada pela dele'}`;
+  $('pv-texto').textContent = f.texto;
+  $('pv-original').hidden = !original;
+  $('pv-outra').textContent = modo === 'ia' ? '↻ Outra (gasta créditos)' : '● Gravar de novo';
+  $('previa').hidden = false;
+}
+
+function fecharPrevia() {
+  previa = null;
+  $('previa').hidden = true;
+  if (tocando) tocando.pause();
+}
+
+function botoesPrevia(pronta) {
+  $('pv-ouvir').disabled = !pronta;
+  $('pv-usar').disabled = !pronta;
+  $('pv-outra').disabled = !pronta;
+}
+
+async function pedirPrevia() {
+  const pv = previa;
+  if (!pv) return;
+  const vez = ++pv.vez;
+  pv.blob = null;
+  botoesPrevia(false);
+  $('pv-estado').textContent = pv.modo === 'ia' ? 'A ElevenLabs está falando com a voz dele…' : 'A ElevenLabs está trocando a sua voz pela dele…';
+  try {
+    const aj = estado.ajustes;
+    const r = pv.modo === 'ia'
+      ? await ponte('vozFalar', { slug: pv.p.slug, texto: pv.f.texto.trim(), modelo: aj.modeloVoz, estabilidade: aj.estabilidade })
+      : await ponte('vozTrocar', { slug: pv.p.slug, audio: await base64(pv.original), mime: 'audio/wav' });
+    if (previa !== pv || vez !== pv.vez) return; // fechou ou pediu outra
+    pv.blob = blobDeBase64(r.audio, r.mime);
+    pv.mime = r.mime;
+    $('pv-estado').textContent = `Pronta (${MODELOS[r.modelo] || r.modelo}${r.caracteres ? `, ${r.caracteres} letras` : ''}). Ouça e escolha.`;
+    botoesPrevia(true);
+    tocar(pv.blob);
+  } catch (x) {
+    if (previa !== pv || vez !== pv.vez) return;
+    $('pv-estado').textContent = '⚠ ' + x.message;
+    $('pv-outra').disabled = false;
+  }
+}
+
+function checarVoz(p, f) {
+  if (!p.voz) { avisar('Este personagem ainda não tem voz: abra "Voz" e clone a voz dele.', true); return false; }
+  if (!f.texto.trim()) { avisar('Escreva a fala antes.', true); return false; }
+  if (!estado.ajustes.ponte) { avisar('A voz da IA usa a ponte: ligue a ponte em Ajustes (⚙).', true); return false; }
+  if (!navigator.onLine) { avisar('A voz da IA precisa de internet.', true); return false; }
+  return true;
+}
+
+async function vozDaIA(p, m, f) {
+  if (gravacao || ditado || !checarVoz(p, f)) return;
+  abrirPrevia(p, m, f, 'ia', null);
+  await pedirPrevia();
+}
+
+async function trocarMinhaVoz(p, m, f) {
+  if (gravacao || ditado || !checarVoz(p, f)) return;
+  const r = await gravarNaTela(`${p.nome} · ${nomeDoMomento(m)} · grave com a SUA voz (vira a dele)`, f.texto);
+  if (!r) return;
+  let wav;
+  try {
+    wav = await paraWav(r.blob);
+  } catch (x) {
+    avisar('Não deu para preparar a sua gravação: ' + ((x && x.message) || x), true);
+    return;
+  }
+  abrirPrevia(p, m, f, 'troca', wav);
+  await pedirPrevia();
+}
+
+async function usarPrevia() {
+  const pv = previa;
+  if (!pv || !pv.blob) return;
+  const achou = acharFala(pv.p, pv.f.id);
+  if (!achou) { fecharPrevia(); avisar('Essa fala saiu da lista.', true); return; }
+  fecharPrevia();
+  if (await guardarGravacao(pv.p, achou.m, achou.f, pv.blob, pv.mime, pv.modo)) {
+    avisar(pv.modo === 'ia' ? 'Voz da IA guardada: vai para o Drive.' : 'Voz trocada guardada: vai para o Drive.');
+  }
 }
 
 // ------------------------------------------------------------------ ditado (nome e história por voz)
@@ -1308,6 +2089,8 @@ function abrirAjustes() {
   $('aj-esforco').value = a.esforco;
   $('aj-quantas').value = String(a.quantas);
   $('aj-filtro').checked = !!a.filtro;
+  $('aj-modelo-voz').value = a.modeloVoz;
+  $('aj-estabilidade').value = String(a.estabilidade);
   $('aj-status').textContent = '';
   $('dlg-ajustes').showModal();
 }
@@ -1320,6 +2103,8 @@ function ajustesDoFormulario() {
     esforco: $('aj-esforco').value,
     quantas: parseInt($('aj-quantas').value, 10) || 4,
     filtro: $('aj-filtro').checked,
+    modeloVoz: $('aj-modelo-voz').value || 'eleven_v4',
+    estabilidade: parseFloat($('aj-estabilidade').value),
   });
 }
 
@@ -1333,6 +2118,7 @@ async function testarPonte() {
       r.grok ? 'Grok ✓' : 'Grok ✗ (sem XAI_KEY)',
       r.claude ? 'Claude ✓' : 'Claude ✗ (sem ANTHROPIC_KEY)',
       r.ditado ? 'Ditado ✓' : 'Ditado ✗ (sem GROQ_KEY)',
+      r.eleven ? 'ElevenLabs ✓' : 'ElevenLabs ✗ (sem ELEVEN_KEY)',
     ];
     estado.ajustes.versaoPonte = r.versao || 0;
     guardar(true);
@@ -1340,7 +2126,9 @@ async function testarPonte() {
     st.textContent = `Ponte ok (versão ${r.versao}). ${ias.join(' · ')}. A pasta "${PASTA_RAIZ}" está no seu Drive.`;
     if ((r.versao || 0) < VERSAO_PONTE) {
       st.className = 'status erro';
-      const falta = (r.versao || 0) < 3 ? 'fotos, falas do especial e apagar do Drive' : 'o apagar do Drive';
+      const v = r.versao || 0;
+      const falta = v < 3 ? 'fotos, falas do especial, apagar do Drive, convite e voz'
+        : v < 4 ? 'o apagar do Drive, o convite e a voz' : 'o convite e a voz da ElevenLabs';
       st.textContent += ` Sem ${falta}: ${PONTE_VELHA}`;
     }
   } catch (x) {
@@ -1376,10 +2164,69 @@ function ligar() {
     enviarTudo();
   });
 
+  $('bt-sair-convite').onclick = () => {
+    const p = atual();
+    const presos = MOMENTOS.flatMap((m) => p.falas[m.id] || []).filter((f) => NA_FILA.includes(f.estado)).length
+      + Object.values(p.fotos || {}).filter((f) => f.estado !== 'salva').length;
+    let pergunta = 'Sair do modo convite? Para voltar, abra o link do convite de novo.';
+    if (presos) pergunta += `\n\n${presos} gravação(ões)/foto(s) ainda não foram: ficam guardadas aqui e vão quando você abrir o link de novo.`;
+    if (!confirm(pergunta)) return;
+    localStorage.removeItem(MODO);
+    location.reload();
+  };
+
   $('sel-personagem').onchange = (e) => {
     estado.atual = e.target.value;
     guardar(true);
     desenharTudo();
+    if (atual().convite) sincronizar(atual(), { silencioso: true, seNaoFez: true });
+  };
+
+  // Convite: criar, copiar, mandar, ver o que chegou e cancelar.
+  $('convite').addEventListener('toggle', () => {
+    if (!$('convite').open || !atual().convite) return;
+    sincronizar(atual(), { silencioso: true, seNaoFez: true }).then((c) => { if (c) statusConvite(textoDoQueChegou(c), c.audios || c.fotos ? 'bom' : ''); });
+  });
+  $('convite-corpo').addEventListener('click', (e) => {
+    const alvo = e.target.closest('[data-acao]');
+    if (!alvo) return;
+    const acao = alvo.dataset.acao;
+    if (acao === 'criar') criarConvite(alvo);
+    else if (acao === 'copiar') copiarConvite();
+    else if (acao === 'mandar') {
+      const p = atual();
+      navigator.share({ title: 'Fatal Kombate', text: `Grave as falas de ${p.nome.trim() || p.slug} para o Fatal Kombate:`, url: linkDoConvite(p) })
+        .catch(() => {});
+    } else if (acao === 'chegou') verOQueChegou(alvo);
+    else if (acao === 'cancelar') cancelarConvite(alvo);
+  });
+  $('convite-corpo').addEventListener('focusin', (e) => { if (e.target.classList.contains('convite-link')) e.target.select(); });
+
+  // Voz da ElevenLabs.
+  $('voz').addEventListener('toggle', () => { if ($('voz').open) abrirVoz(); });
+  $('voz-corpo').addEventListener('click', (e) => {
+    const alvo = e.target.closest('[data-acao]');
+    if (!alvo) return;
+    if (alvo.dataset.acao === 'clonar') abrirClonar();
+    else if (alvo.dataset.acao === 'id') usarVozPeloId(alvo);
+    else if (alvo.dataset.acao === 'tirar') tirarVoz(alvo);
+  });
+  $('form-clonar').addEventListener('submit', (e) => {
+    if (!e.submitter || e.submitter.value !== 'clonar') return;
+    e.preventDefault(); // fica aberto enquanto clona
+    clonar();
+  });
+  $('dlg-clonar').addEventListener('close', () => { clonarDe = null; });
+  $('pv-ouvir').onclick = () => { if (previa && previa.blob) tocar(previa.blob); };
+  $('pv-original').onclick = () => { if (previa && previa.original) tocar(previa.original); };
+  $('pv-usar').onclick = usarPrevia;
+  $('pv-descartar').onclick = fecharPrevia;
+  $('pv-outra').onclick = () => {
+    const pv = previa;
+    if (!pv) return;
+    if (pv.modo === 'ia') { pedirPrevia(); return; }
+    fecharPrevia();
+    trocarMinhaVoz(pv.p, pv.m, pv.f);
   };
   $('bt-novo').onclick = () => {
     novoPersonagem(estado);
@@ -1407,8 +2254,16 @@ function ligar() {
       if (fotosPresas) pergunta += `\n\nATENÇÃO: ${fotosPresas} foto(s) ainda NÃO foram para o Drive e vão se perder.`;
       if (noDrive) pergunta += `\n\n${noDrive} áudio(s)/foto(s) que já estão no Drive continuam lá (para tirar de lá também, use antes o 🗑 de cada um).`;
     }
+    if (p.convite) pergunta += '\n\nO link de convite dele é cancelado (quem tiver o link não grava mais).';
     if (!confirm(pergunta)) return;
-    for (const f of falas) await apagarAudio(f.id).catch(() => {});
+    if (p.convite) {
+      try {
+        await ponte('conviteCancelar', { codigo: p.convite.codigo, slug: p.slug });
+      } catch (x) {
+        if (!confirm(`Não deu para cancelar o link de convite agora (${x.message}).\n\nApagar assim mesmo? O link continua valendo até você criar outro convite para ${nome}.`)) return;
+      }
+    }
+    for (const f of falas) await apagarAudio(chaveDaFala(f)).catch(() => {});
     for (const a of ANGULOS) await apagarAudio(chaveFoto(p.id, a.id)).catch(() => {});
     delete estado.personagens[p.id];
     const ids = Object.keys(estado.personagens);
@@ -1424,6 +2279,7 @@ function ligar() {
     if (!temGravacao(p)) p.slug = paraSlug(p.nome);
     guardar();
     desenharSlug();
+    desenharVoz();
     const o = $('sel-personagem').selectedOptions[0];
     if (o) o.textContent = p.nome || '(sem nome)';
     document.querySelectorAll('.momento .quando').forEach((q, i) => {
@@ -1450,7 +2306,12 @@ function ligar() {
     const acao = alvo.dataset.acao;
     const p = atual();
     if (acao === 'camera' || acao === 'galeria') {
-      if (!p.slug) { avisar('Ponha o nome do personagem antes das fotos.', true); $('nome').focus(); return; }
+      if (!p.slug) {
+        if (convidado) { avisar('Espere o convite carregar (na primeira vez precisa de internet).', true); return; }
+        avisar('Ponha o nome do personagem antes das fotos.', true);
+        $('nome').focus();
+        return;
+      }
       const entrada = $(acao === 'camera' ? 'in-camera' : 'in-galeria');
       entrada.value = '';
       entrada.dataset.angulo = angulo;
@@ -1510,18 +2371,19 @@ function ligar() {
     if (!achou) return;
     const { f, lista, i } = achou;
     if (acao === 'gravar') return gravarFala(f.id);
+    if (acao === 'voz-ia') return vozDaIA(p, achou.m, f);
+    if (acao === 'voz-trocar') return trocarMinhaVoz(p, achou.m, f);
     if (acao === 'reenviar') return reenviarJa();
     if (acao === 'apagar-drive') return apagarFalaDoDrive(p, achou.m, f, alvo);
     if (acao === 'ouvir') {
-      const a = await lerAudio(f.id);
+      const a = await lerAudio(chaveDaFala(f));
       if (!a) {
         if (f.url) window.open(f.url, '_blank', 'noopener');
+        else if (convidado) avisar('Esta fala já foi gravada e está com quem te convidou. Se quiser, grave de novo.');
         else avisar('O áudio não está neste celular.', true);
         return;
       }
-      if (tocando) { tocando.pause(); URL.revokeObjectURL(tocando.src); }
-      tocando = new Audio(URL.createObjectURL(a.blob));
-      tocando.play().catch((x) => avisar('Não deu para tocar: ' + x.message, true));
+      tocar(a.blob);
       return;
     }
     if (acao === 'tirar') {
@@ -1533,17 +2395,22 @@ function ligar() {
         if (!confirm(pergunta)) return;
       }
       lista.splice(i, 1);
-      await apagarAudio(f.id).catch(() => {});
+      await apagarAudio(chaveDaFala(f)).catch(() => {});
       guardar(true);
       desenharMomentos();
       desenharRodape();
     }
   });
 
-  window.addEventListener('online', () => { desenharRodape(); reenviarJa(); });
+  window.addEventListener('online', () => { desenharRodape(); reenviarJa(); if (convidado) abrirConvite({ seNaoFez: true }); });
   window.addEventListener('offline', desenharRodape);
-  // Voltou para o app (estava em outro app ou com a tela apagada): tenta mandar o que ficou.
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') enviarTudo(); });
+  // Voltou para o app (estava em outro app ou com a tela apagada): tenta mandar o que ficou e vê o que mudou.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    enviarTudo();
+    if (convidado) abrirConvite({ seNaoFez: true });
+    else if (atual().convite) sincronizar(atual(), { silencioso: true, seNaoFez: true });
+  });
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     instalar = e;
@@ -1563,7 +2430,7 @@ function ligar() {
 // ------------------------------------------------------------------ começo
 
 function comecar() {
-  lerLinkDeConfiguracao();
+  if (!convidado) lerLinkDeConfiguracao();
   // Se o app fechou no meio de um envio, a fala volta para a fila.
   for (const p of Object.values(estado.personagens)) {
     for (const m of MOMENTOS) for (const f of p.falas[m.id] || []) if (f.estado === 'enviando') f.estado = 'pendente';
@@ -1576,6 +2443,9 @@ function comecar() {
   desenharTudo();
   lerQueTemNoCelular().then(() => { desenharMomentos(); desenharFotos(); desenharRodape(); });
   enviarTudo();
+  if (linkDeConviteRuim) avisar('Esse link de convite está incompleto. Peça o link de novo para quem te mandou.', true);
+  if (convidado) abrirConvite();
+  else if (atual().convite) sincronizar(atual(), { silencioso: true });
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

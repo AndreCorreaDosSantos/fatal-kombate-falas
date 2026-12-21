@@ -351,6 +351,26 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
   font-size: 18px;
 }
 
+/* Com a voz da ElevenLabs pronta: a IA fala com a voz dele, ou você grava e vira a voz dele. */
+.fala .acoes-voz {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.fala .acoes-voz[hidden] { display: none; }
+
+.fala .acoes-voz button {
+  flex: 1;
+  min-height: 40px;
+  border: 1px solid var(--ouro-escuro);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ouro);
+  font-size: 14px;
+  font-weight: 700;
+}
+
 .fala .estado {
   margin-top: 4px;
   font-size: 13px;
@@ -372,6 +392,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
   letter-spacing: .5px;
 }
 
+.etiqueta.origem { background: #1f3a1d; color: #9fd69a; }
+
 .dica.erro { color: #ff8b78; }
 .lista .gerar-momento { width: 100%; margin-top: 10px; }
 
@@ -388,7 +410,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--ouro); }
 
 /* ------------------------------------------------------------ fotos (4 ângulos) */
 
-#fotos h2 {
+#fotos h2, #convite h2, #voz h2 {
   margin: 0;
   font-family: var(--letra-rotulo);
   font-size: 22px;
@@ -645,3 +667,67 @@ dialog .linha { justify-content: flex-end; margin-top: 16px; }
   0%, 100% { box-shadow: 0 0 0 0 rgba(216, 67, 47, .6); }
   50% { box-shadow: 0 0 0 12px rgba(216, 67, 47, 0); }
 }
+
+/* ------------------------------------------------------------ modo convite (link para a pessoa gravar) */
+
+.convidado .so-dono { display: none !important; }
+html:not(.convidado) .so-convidado { display: none !important; }
+.convite-cancelado #momentos, .convite-cancelado #fotos, .convite-cancelado .rodape { display: none !important; }
+
+#boas-vindas h2 {
+  margin: 0 0 6px;
+  font-family: var(--letra-rotulo);
+  color: var(--ouro);
+}
+
+#boas-vindas p { margin: 6px 0; }
+#boas-vindas ol { margin: 6px 0; padding-left: 22px; }
+#boas-vindas li { margin: 6px 0; }
+#boas-vindas.cancelado { border-color: var(--vermelho); }
+
+/* O convidado lê a fala, mas não muda o texto. */
+.fala .texto[readonly] {
+  padding-left: 2px;
+  background: transparent;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------ convite e voz (do dono) */
+
+.convite-link { font-size: 13px; }
+
+.convite-botoes, .voz-botoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.convite-botoes .botao, .voz-botoes .botao { flex: 1 1 140px; min-height: 44px; padding: 6px 10px; font-size: 15px; }
+
+.voz-estado { margin: 10px 0 0; }
+.voz-estado b { color: var(--ouro); }
+
+.cl-lista {
+  max-height: 42vh;
+  overflow: auto;
+  margin: 10px 0 0;
+  padding: 0 10px 10px;
+  border: 1px solid var(--borda);
+  border-radius: 10px;
+}
+
+.cl-lista .marcar { margin-top: 10px; font-size: 14px; }
+.cl-lista .marcar small { color: var(--apagado); }
+
+/* Prévia da voz da IA / voz trocada (tela cheia, como o gravador). */
+.pv-linha {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.pv-linha .botao { min-width: 150px; }
+.botao.pv-usar { width: min(340px, 86vw); }

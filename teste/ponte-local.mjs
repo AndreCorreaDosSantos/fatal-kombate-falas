@@ -1,17 +1,20 @@
 // Roda a ponte (ponte/Codigo.gs) no PC, imitando o Apps Script, para testar o app sem publicar nada.
 //
-//   node teste/ponte-local.mjs [--grok-falso] [--claude-falso] [--groq-falso] [--env <arquivo .env>]
+//   node teste/ponte-local.mjs [--grok-falso] [--claude-falso] [--groq-falso] [--eleven-falso] [--env <arquivo .env>]
 //                              [--drive <pasta>] [--servir] [--testar [audio-de-ditado.webm]]
 //
 // --grok-falso / --claude-falso   respostas falsas no lugar do Grok (xAI) / Claude (gerar falas)
 // --groq-falso                    resposta falsa no lugar do Groq (ditado)
-// --env      lê chaves de verdade de um .env (XAI_API_KEY, ANTHROPIC_API_KEY, API_KEY_GROQ...): Grok e Claude GASTAM crédito
+// --eleven-falso                  ElevenLabs falsa (clonar, falar com a voz e trocar a voz; o áudio é um bip .wav)
+// --env      lê chaves de verdade de um .env (XAI_API_KEY, ANTHROPIC_API_KEY, API_KEY_GROQ, ELEVENLABS_API_KEY...):
+//            Grok, Claude e ElevenLabs GASTAM crédito
 // --servir   abre o app em http://127.0.0.1:8786 e a ponte em http://127.0.0.1:8787/exec (senha "teste123");
 //            o "Drive" recebe as fotos direto em http://127.0.0.1:8787/envio-drive (como o envio em partes do Google)
 // --direto-falha  com --servir: o envio direto das fotos é recusado (CORS), para testar o envio em pedaços pela ponte
 // Internet ruim, com --servir: curl "http://127.0.0.1:8787/teste-rede?estado=fora" (corta a conexão), "lenta" (tudo
 // demora 8 s, inclusive abrir o app) ou "boa" (volta ao normal).
-// --testar   roda a sequência de testes direto na ponte e sai (código 1 se algo falhar)
+// --testar   roda a sequência de testes direto na ponte e sai (código 1 se algo falhar); no fim, testa também o
+//            ferramentas/baixar_do_drive.mjs contra esta ponte (pastas de rascunho na pasta temporária do sistema)
 // O "Drive" falso é uma pasta do PC (--drive); a lixeira dele fica em <pasta>/_lixeira.
 // As chaves nunca são impressas.
 
@@ -20,7 +23,8 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import vm from 'node:vm';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
@@ -42,6 +46,7 @@ function limparDrive() {
 const grokFalso = tem('--grok-falso');
 const claudeFalso = tem('--claude-falso');
 const groqFalso = tem('--groq-falso');
+const elevenFalso = tem('--eleven-falso');
 
 function lerChave(arquivo, nomes) {
   if (!arquivo) return '';
@@ -55,6 +60,7 @@ function lerChave(arquivo, nomes) {
 const chaveGroq = lerChave(opcao('--env'), ['API_KEY_GROQ', 'GROQ_KEY', 'GROQ_API_KEY']);
 const chaveXai = lerChave(opcao('--env'), ['XAI_API_KEY', 'XAI_KEY', 'API_KEY_XAI', 'GROK_KEY', 'API_KEY_GROK']);
 const chaveClaude = lerChave(opcao('--env'), ['ANTHROPIC_API_KEY', 'ANTHROPIC_KEY', 'API_KEY_ANTHROPIC', 'CLAUDE_KEY']);
+const chaveEleven = lerChave(opcao('--env'), ['ELEVENLABS_API_KEY', 'ELEVEN_KEY', 'ELEVEN_API_KEY', 'XI_API_KEY']);
 
 // ------------------------------------------------------------------ imitações do Apps Script
 
@@ -62,12 +68,21 @@ const propriedades = new Map([['SENHA', SENHA]]);
 if (chaveGroq || groqFalso) propriedades.set('GROQ_KEY', chaveGroq || 'falsa');
 if (chaveXai || grokFalso) propriedades.set('XAI_KEY', chaveXai || 'falsa');
 if (chaveClaude || claudeFalso) propriedades.set('ANTHROPIC_KEY', chaveClaude || 'falsa');
+if (chaveEleven || elevenFalso) propriedades.set('ELEVEN_KEY', chaveEleven || 'falsa');
 let grokRecusaFormato = false; // para testar: a xAI recusa (400) o pedido completo e a ponte tenta o básico
 
+// Como no Apps Script: cada valor guarda no máximo 9 KB.
+const guardarPropriedade = (k, v) => {
+  if (Buffer.byteLength(String(v)) > 9 * 1024) throw new Error(`Argumento grande demais: ${k} (${Buffer.byteLength(String(v))} bytes)`);
+  propriedades.set(k, String(v));
+};
 const PropertiesService = {
   getScriptProperties: () => ({
     getProperty: (k) => (propriedades.has(k) ? propriedades.get(k) : null),
-    setProperty: (k, v) => { propriedades.set(k, String(v)); },
+    setProperty: guardarPropriedade,
+    setProperties: (o) => { for (const [k, v] of Object.entries(o)) guardarPropriedade(k, v); },
+    deleteProperty: (k) => { propriedades.delete(k); },
+    getKeys: () => [...propriedades.keys()],
   }),
 };
 
@@ -76,11 +91,14 @@ class BlobFalso {
   getBytes() { return this.dados; }
   getContentType() { return this.tipo; }
   getName() { return this.nome; }
+  setName(n) { this.nome = n; return this; }
 }
 
 const Utilities = {
   base64Decode: (s) => Buffer.from(s, 'base64'),
+  base64Encode: (b) => Buffer.from(b).toString('base64'),
   newBlob: (dados, tipo, nome) => new BlobFalso(dados, tipo, nome),
+  getUuid: () => randomUUID(),
   sleep: () => {},
 };
 
@@ -105,13 +123,22 @@ class ArquivoFalso {
   getParents() { return iterador([new PastaFalsa(path.dirname(this.caminho))]); }
   getUrl() { return 'file:///' + this.caminho.replace(/\\/g, '/'); }
   setDescription(d) { descricoes.set(this.caminho, d); return this; }
+  getDescription() { return descricoes.has(this.caminho) ? descricoes.get(this.caminho) : null; }
+  getBlob() {
+    const ext = path.extname(this.caminho).slice(1).toLowerCase();
+    const tipo = { webm: 'audio/webm', ogg: 'audio/ogg', m4a: 'audio/mp4', wav: 'audio/wav', mp3: 'audio/mpeg', jpg: 'image/jpeg' }[ext] || 'application/octet-stream';
+    return new BlobFalso(fs.readFileSync(this.caminho), tipo, this.getName());
+  }
   setContent(t) { fs.writeFileSync(this.caminho, t); return this; }
+  getSize() { return fs.statSync(this.caminho).size; }
+  getLastUpdated() { return new Date(fs.statSync(this.caminho).mtimeMs); }
   isTrashed() { return !fs.existsSync(this.caminho); }
   setTrashed(sim) {
     if (!sim) return this;
     const lixeira = path.join(DRIVE, '_lixeira');
     fs.mkdirSync(lixeira, { recursive: true });
     fs.renameSync(this.caminho, path.join(lixeira, Date.now() + '_' + this.getName()));
+    descricoes.delete(this.caminho);
     return this;
   }
 }
@@ -120,7 +147,17 @@ class PastaFalsa {
   constructor(caminho) { this.caminho = caminho; fs.mkdirSync(caminho, { recursive: true }); }
   getId() { return idDe(this.caminho); }
   getUrl() { return 'file:///' + this.caminho.replace(/\\/g, '/'); }
+  getName() { return path.basename(this.caminho); }
+  getParents() { return iterador([new PastaFalsa(path.dirname(this.caminho))]); }
   isTrashed() { return !fs.existsSync(this.caminho); }
+  getFolders() {
+    return iterador(fs.readdirSync(this.caminho).map((x) => path.join(this.caminho, x))
+      .filter((c) => fs.statSync(c).isDirectory()).map((c) => new PastaFalsa(c)));
+  }
+  getFiles() {
+    return iterador(fs.readdirSync(this.caminho).map((x) => path.join(this.caminho, x))
+      .filter((c) => fs.statSync(c).isFile()).map((c) => new ArquivoFalso(c)));
+  }
   getFoldersByName(n) {
     const c = path.join(this.caminho, n);
     return iterador(fs.existsSync(c) && fs.statSync(c).isDirectory() ? [new PastaFalsa(c)] : []);
@@ -224,6 +261,7 @@ const FILHO = `
 const p = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 (async () => {
   let body = p.corpo;
+  if (p.b64 != null) body = Buffer.from(p.b64, 'base64');
   if (p.multipart) {
     body = new FormData();
     for (const [k, v] of Object.entries(p.multipart)) {
@@ -232,28 +270,130 @@ const p = JSON.parse(require('fs').readFileSync(0, 'utf8'));
     }
   }
   const r = await fetch(p.url, { method: p.metodo, headers: p.cabecalhos, body });
-  process.stdout.write(JSON.stringify({ codigo: r.status, texto: await r.text() }));
-})().catch((e) => { process.stdout.write(JSON.stringify({ codigo: 599, texto: String(e) })); });
+  const tudo = Buffer.from(await r.arrayBuffer());
+  process.stdout.write(JSON.stringify({ codigo: r.status, b64: tudo.toString('base64'), tipo: r.headers.get('content-type') || '' }));
+})().catch((e) => { process.stdout.write(JSON.stringify({ codigo: 599, b64: Buffer.from(String(e)).toString('base64'), tipo: 'text/plain' })); });
 `;
 
 function respostaFalsa(codigo, obj) {
   return { getResponseCode: () => codigo, getContentText: () => JSON.stringify(obj) };
 }
 
+// Baixar do Drive (GET .../drive/v3/files/<id>?alt=media com Range), falso.
+let driveIgnoraFaixa = false; // para testar: o Drive manda o arquivo inteiro mesmo com Range
+function baixarDoDriveFalso(url, o) {
+  const cab = Object.assign({}, o.headers || {});
+  pedidosFeitos.push({ url, baixar: true, cabecalhos: cab });
+  if (cab.Authorization !== 'Bearer ' + TOKEN) return { getResponseCode: () => 401, getContentText: () => '{"error":{"message":"Invalid Credentials"}}', getContent: () => Buffer.alloc(0) };
+  const id = new URL(url).pathname.split('/').pop();
+  const c = caminhos.get(id);
+  if (!c || !fs.existsSync(c)) return { getResponseCode: () => 404, getContentText: () => '{"error":{"message":"File not found"}}', getContent: () => Buffer.alloc(0) };
+  const tudo = fs.readFileSync(c);
+  const m = /^bytes=(\d+)-(\d+)$/.exec(cab.Range || '');
+  if (!m || driveIgnoraFaixa) return { getResponseCode: () => 200, getContentText: () => tudo.toString('latin1'), getContent: () => tudo };
+  const parte = tudo.subarray(Number(m[1]), Number(m[2]) + 1);
+  return { getResponseCode: () => 206, getContentText: () => parte.toString('latin1'), getContent: () => parte };
+}
+
+// ------------------------------------------------------------------ ElevenLabs falsa (--eleven-falso)
+
+const vozesFalsas = new Map(); // id -> nome
+let elevenTrocaAntiga = false; // para testar: o caminho voice-changer não existe (404) e a ponte usa o speech-to-speech
+let elevenSemModelo = false; // para testar: a conta não tem o modelo pedido e a ponte usa o Multilingual v2
+const VOZ_DA_BIBLIOTECA = 'bibliotecaXYZ123';
+
+function lerMultipart(tipo, corpo) {
+  const m = /boundary=(.+)$/.exec(tipo || '');
+  if (!m) return [];
+  const partes = [];
+  for (const bloco of corpo.toString('latin1').split('--' + m[1])) {
+    const i = bloco.indexOf('\r\n\r\n');
+    if (i < 0) continue;
+    const cab = bloco.slice(0, i);
+    const nome = /name="([^"]+)"/.exec(cab);
+    if (!nome) continue;
+    const arquivo = /filename="([^"]*)"/.exec(cab);
+    const tipoParte = /Content-Type: (.+)/i.exec(cab);
+    const dados = Buffer.from(bloco.slice(i + 4, bloco.length - 2), 'latin1');
+    partes.push({ nome: nome[1], arquivo: arquivo ? arquivo[1] : null, tipo: tipoParte ? tipoParte[1].trim() : null, dados, valor: arquivo ? null : dados.toString('utf8') });
+  }
+  return partes;
+}
+
+// Um bip .wav curtinho no lugar do áudio da ElevenLabs: toca no navegador, para testar a prévia do app.
+function bipWav(freq, segundos) {
+  const taxa = 16000;
+  const n = Math.round(taxa * segundos);
+  const b = Buffer.alloc(44 + n * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12);
+  b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(taxa, 24);
+  b.writeUInt32LE(taxa * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin(2 * Math.PI * freq * i / taxa) * 8000 * Math.min(1, (n - i) / 800, i / 160)), 44 + i * 2);
+  return b;
+}
+
+const respostaBinaria = (codigo, bytes, tipo) => ({
+  getResponseCode: () => codigo, getContent: () => bytes, getContentText: () => bytes.toString('utf8'), getAllHeaders: () => ({ 'Content-Type': tipo }),
+});
+const vozNaoExiste = () => respostaFalsa(404, { detail: { status: 'voice_not_found', message: 'A voice with the voice_id was not found.' } });
+
+function elevenFalsa(url, metodo, cab, corpo) {
+  if (!cab['xi-api-key']) return respostaFalsa(401, { detail: { status: 'invalid_api_key', message: 'Invalid API key' } });
+  const caminho = new URL(url).pathname.replace(/^\/v1\//, '');
+  const existe = (id) => vozesFalsas.has(id) || id === VOZ_DA_BIBLIOTECA;
+  let m;
+  if (metodo === 'POST' && caminho === 'voices/add') {
+    const partes = lerMultipart(cab['Content-Type'], corpo);
+    const nome = partes.find((p) => p.nome === 'name');
+    if (!nome || !partes.some((p) => p.nome === 'files' && p.arquivo && p.dados.length)) return respostaFalsa(422, { detail: [{ msg: 'Field required' }] });
+    const id = 'vozfalsa' + (vozesFalsas.size + 1) + 'abcd';
+    vozesFalsas.set(id, nome.valor);
+    return respostaFalsa(200, { voice_id: id, requires_verification: false });
+  }
+  if ((m = /^voices\/([A-Za-z0-9]+)$/.exec(caminho))) {
+    if (metodo === 'GET') return existe(m[1]) ? respostaFalsa(200, { voice_id: m[1], name: vozesFalsas.get(m[1]) || 'Voz da biblioteca' }) : vozNaoExiste();
+    if (metodo === 'DELETE') return vozesFalsas.delete(m[1]) ? respostaFalsa(200, { status: 'ok' }) : vozNaoExiste();
+  }
+  if (metodo === 'POST' && (m = /^text-to-speech\/([A-Za-z0-9]+)$/.exec(caminho))) {
+    if (!existe(m[1])) return vozNaoExiste();
+    const j = JSON.parse(corpo.toString('utf8'));
+    if (elevenSemModelo && j.model_id !== 'eleven_multilingual_v2') return respostaFalsa(400, { detail: { status: 'model_not_found', message: 'The model does not exist.' } });
+    if (!j.text) return respostaFalsa(422, { detail: [{ msg: 'text: Field required' }] });
+    return respostaBinaria(200, bipWav(440, 0.6), 'audio/wav');
+  }
+  if (metodo === 'POST' && (m = /^(voice-changer|speech-to-speech)\/([A-Za-z0-9]+)$/.exec(caminho))) {
+    if (m[1] === 'voice-changer' && elevenTrocaAntiga) return respostaFalsa(404, { detail: 'Not Found' });
+    if (!existe(m[2])) return vozNaoExiste();
+    const partes = lerMultipart(cab['Content-Type'], corpo);
+    if (!partes.some((p) => p.nome === 'audio' && p.dados.length)) return respostaFalsa(422, { detail: [{ msg: 'audio: Field required' }] });
+    return respostaBinaria(200, bipWav(660, 0.6), 'audio/wav');
+  }
+  return respostaFalsa(404, { detail: 'Not Found' });
+}
+
 const UrlFetchApp = {
   fetch(url, o) {
     if (url.startsWith(urlEnvio + '?')) return envioPeloUrlFetch(url, o);
+    if (url.startsWith('https://www.googleapis.com/drive/v3/files/')) return baixarDoDriveFalso(url, o);
     const cabecalhos = Object.assign({}, o.headers || {});
     if (o.contentType) cabecalhos['Content-Type'] = o.contentType;
     const pedido = { url, metodo: (o.method || 'get').toUpperCase(), cabecalhos };
+    let bytes = null;
     if (typeof o.payload === 'string') pedido.corpo = o.payload;
-    else if (o.payload) {
+    else if (Array.isArray(o.payload) || Buffer.isBuffer(o.payload)) {
+      // Corpo em bytes (o multipart montado à mão pela ponte)
+      bytes = Buffer.from(o.payload);
+      pedido.b64 = bytes.toString('base64');
+    } else if (o.payload) {
       pedido.multipart = {};
       for (const [k, v] of Object.entries(o.payload)) {
         pedido.multipart[k] = v instanceof BlobFalso ? { b64: v.getBytes().toString('base64'), tipo: v.getContentType(), nome: v.getName() } : v;
       }
     }
-    pedidosFeitos.push({ url, cabecalhos: Object.keys(cabecalhos), corpo: pedido.corpo ? JSON.parse(pedido.corpo) : null, multipart: pedido.multipart ? Object.keys(pedido.multipart) : null });
+    const registro = { url, metodo: pedido.metodo, cabecalhos: Object.keys(cabecalhos), corpo: pedido.corpo ? JSON.parse(pedido.corpo) : null, multipart: pedido.multipart ? Object.keys(pedido.multipart) : null };
+    if (bytes) registro.partes = lerMultipart(cabecalhos['Content-Type'], bytes).map((p) => ({ nome: p.nome, arquivo: p.arquivo, tipo: p.tipo, tamanho: p.dados.length, valor: p.valor }));
+    pedidosFeitos.push(registro);
+    if (url.includes('api.elevenlabs.io') && elevenFalso) return elevenFalsa(url, pedido.metodo, cabecalhos, bytes || Buffer.from(pedido.corpo || ''));
 
     if (url.includes('api.anthropic.com') && claudeFalso) {
       const corpo = JSON.parse(pedido.corpo);
@@ -277,9 +417,10 @@ const UrlFetchApp = {
     if (url.includes('api.groq.com') && groqFalso && url.includes('transcriptions')) {
       return respostaFalsa(200, { text: 'O Tata é mecânico e bebe pinga.' });
     }
-    const saida = execFileSync(process.execPath, ['-e', FILHO], { input: JSON.stringify(pedido), maxBuffer: 64 * 1024 * 1024 });
+    const saida = execFileSync(process.execPath, ['-e', FILHO], { input: JSON.stringify(pedido), maxBuffer: 96 * 1024 * 1024 });
     const r = JSON.parse(String(saida));
-    return { getResponseCode: () => r.codigo, getContentText: () => r.texto };
+    const tudo = Buffer.from(r.b64 || '', 'base64');
+    return respostaBinaria(r.codigo, tudo, r.tipo || '');
   },
 };
 
@@ -315,7 +456,8 @@ async function testar(audioDitado) {
   r = chamar({ acao: 'testar', senha: SENHA });
   ok(r.ok && fs.existsSync(path.join(DRIVE, 'Fatal Kombate - Falas')), 'testar cria a pasta raiz', JSON.stringify({ grok: r.grok, claude: r.claude, ditado: r.ditado }));
   ok(r.grok === propriedades.has('XAI_KEY') && r.claude === propriedades.has('ANTHROPIC_KEY') && r.ditado === propriedades.has('GROQ_KEY'), 'testar diz quais chaves a ponte tem');
-  ok(r.versao === 4, 'ponte na versão 4 (fotos, especial e apagar do Drive)');
+  ok(r.versao === 6, 'ponte na versão 6 (convite e voz da ElevenLabs)');
+  ok(r.eleven === propriedades.has('ELEVEN_KEY'), 'testar diz se a ponte tem a chave da ElevenLabs');
   r = chamar({ acao: 'xyz', senha: SENHA });
   ok(!r.ok, 'ação desconhecida dá erro');
   r = chamar({ acao: 'gerar', senha: SENHA, nome: 'Tata', historia: '' });
@@ -471,6 +613,44 @@ async function testar(audioDitado) {
   ok(r.ok && r.apagados === 1 && !fs.readdirSync(pastaFotos).some((x) => semCopia(x) === 'tata_frente.jpg')
     && naLixeira() === lixo0 + 1 && fs.existsSync(path.join(pasta, 'tata_acerta_1.webm')), 'apagar: foto vai para a lixeira (os áudios ficam)', r.erro || '');
 
+  // ---------------------------------------------------------------- listar e baixar (para o PC)
+  r = chamar({ acao: 'listar', senha: SENHA });
+  const tataLista = r.ok && r.personagens.find((x) => x.nome === 'Tata');
+  const nomesTata = tataLista ? tataLista.arquivos.map((a) => (a.sub ? a.sub + '/' : '') + a.nome).sort() : [];
+  ok(r.ok && r.versao === 6 && nomesTata.join() === 'tata_acerta_1.webm,tata_especial_1.webm,tata_falas.txt'
+    && tataLista.arquivos.every((a) => a.id && a.tamanho > 0 && a.modificado > 0), 'listar: personagens e arquivos do Drive (sem os da lixeira)', r.erro || nomesTata.join());
+  r = chamar({ acao: 'listar', senha: 'errada' });
+  ok(!r.ok && /Senha/.test(r.erro), 'listar: senha errada é recusada');
+  const audioTata = tataLista.arquivos.find((a) => a.nome === 'tata_acerta_1.webm');
+  contexto.PEDACO_BAIXAR = 3;
+  r = chamar({ acao: 'baixar', senha: SENHA, id: audioTata.id, inicio: 0 });
+  const r2 = chamar({ acao: 'baixar', senha: SENHA, id: audioTata.id, inicio: 3 });
+  const pedidoBaixar = pedidosFeitos[pedidosFeitos.length - 1];
+  ok(r.ok && r2.ok && Buffer.from(r.dados, 'base64').toString() + Buffer.from(r2.dados, 'base64').toString() === 'versao'
+    && r.tamanho === 8 && pedidoBaixar.cabecalhos.Range === 'bytes=3-5' && pedidoBaixar.cabecalhos.Authorization === 'Bearer ' + TOKEN,
+  'baixar: manda o arquivo em pedaços (com Range e o token da ponte)', r.erro || r2.erro || '');
+  driveIgnoraFaixa = true;
+  r = chamar({ acao: 'baixar', senha: SENHA, id: audioTata.id, inicio: 6 });
+  driveIgnoraFaixa = false;
+  ok(r.ok && Buffer.from(r.dados, 'base64').toString() === ' 2', 'baixar: se o Drive ignorar o Range, a ponte corta o pedaço certo', r.erro || '');
+  r = chamar({ acao: 'baixar', senha: SENHA, id: audioTata.id, inicio: 8 });
+  ok(r.ok && r.dados === '' && r.tamanho === 8, 'baixar: depois do fim vem vazio');
+  contexto.PEDACO_BAIXAR = 8 * 1024 * 1024;
+  fs.writeFileSync(path.join(DRIVE, 'segredo.txt'), 'nada a ver com as falas');
+  r = chamar({ acao: 'baixar', senha: SENHA, id: idDe(path.join(DRIVE, 'segredo.txt')), inicio: 0 });
+  ok(!r.ok && /não é das falas/.test(r.erro), 'baixar: arquivo fora da pasta das falas é recusado', r.erro || '');
+  fs.mkdirSync(path.join(DRIVE, 'Outra', 'Coisa'), { recursive: true });
+  fs.writeFileSync(path.join(DRIVE, 'Outra', 'Coisa', 'x.txt'), 'x');
+  r = chamar({ acao: 'baixar', senha: SENHA, id: idDe(path.join(DRIVE, 'Outra', 'Coisa', 'x.txt')), inicio: 0 });
+  ok(!r.ok, 'baixar: arquivo de outra pasta do Drive é recusado');
+  r = chamar({ acao: 'baixar', senha: SENHA, id: 'naoexiste', inicio: 0 });
+  ok(r.ok && r.sumiu, 'baixar: arquivo que saiu do Drive avisa');
+  r = chamar({ acao: 'baixar', senha: SENHA, id: '../x', inicio: 0 });
+  ok(!r.ok, 'baixar: id estranho é recusado');
+
+  await testarBaixarNoPc(ok);
+  testarConviteEVoz(ok);
+
   if (audioDitado || groqFalso) {
     const b64 = audioDitado ? fs.readFileSync(audioDitado).toString('base64') : Buffer.from('ditado falso').toString('base64');
     r = chamar({ acao: 'transcrever', senha: SENHA, audio: b64, mime: 'audio/webm;codecs=opus' });
@@ -478,6 +658,372 @@ async function testar(audioDitado) {
   }
   console.log(falhas ? `\n${falhas} teste(s) falharam.` : '\nTodos os testes passaram.');
   process.exitCode = falhas ? 1 : 0;
+}
+
+// ------------------------------------------------------------------ convite e voz (ElevenLabs)
+
+function testarConviteEVoz(ok) {
+  const raiz = path.join(DRIVE, 'Fatal Kombate - Falas');
+  const pasta = path.join(raiz, 'Nena');
+  const b64 = (t) => Buffer.from(t).toString('base64');
+  const lixeira = () => (fs.existsSync(path.join(DRIVE, '_lixeira')) ? fs.readdirSync(path.join(DRIVE, '_lixeira')).length : 0);
+  const marca = (nome) => descricoes.get(path.join(pasta, nome)) || '';
+  const ler = (nome) => (fs.existsSync(path.join(pasta, nome)) ? fs.readFileSync(path.join(pasta, nome), 'utf8') : '');
+  const ultimo = () => pedidosFeitos[pedidosFeitos.length - 1];
+  const dono = (acao, mais) => chamar(Object.assign({ acao, senha: SENHA }, mais));
+  const salvarNena = (mais) => dono('salvar', Object.assign({ personagem: 'Nena', slug: 'nena', mime: 'audio/webm', momento: 'acerta', texto: 'Toma!' }, mais));
+
+  // ---------------------------------------------------------------- marca da fala e números
+  let r = salvarNena({ arquivo: 'nena_acerta_1.webm', fala: 'falaaaa1', origem: 'app', audio: b64('dono 1') });
+  ok(r.ok && r.arquivo === 'nena_acerta_1.webm' && r.n === 1 && r.modificado > 0 && /^\[fala:falaaaa1:app\] Nena - acerta: Toma!/.test(marca('nena_acerta_1.webm')),
+    'salvar marca no Drive de qual fala é o áudio e quem gravou', r.erro || marca('nena_acerta_1.webm'));
+  r = salvarNena({ arquivo: 'nena_acerta_1.webm', fala: 'falaaaa2', texto: 'Pega!', audio: b64('outro celular') });
+  ok(r.ok && r.arquivo === 'nena_acerta_2.webm' && r.n === 2 && ler('nena_acerta_1.webm') === 'dono 1' && ler('nena_acerta_2.webm') === 'outro celular',
+    'duas falas com o mesmo número (dois celulares): a segunda vai para o próximo número livre e nenhuma some', r.erro || r.arquivo);
+  let lixo0 = lixeira();
+  r = salvarNena({ arquivo: 'nena_acerta_1.mp3', mime: 'audio/mpeg', fala: 'falaaaa1', origem: 'ia', audio: b64('voz da ia') });
+  ok(r.ok && r.arquivo === 'nena_acerta_1.mp3' && !fs.existsSync(path.join(pasta, 'nena_acerta_1.webm')) && lixeira() === lixo0 + 1
+    && /^\[fala:falaaaa1:ia\]/.test(marca('nena_acerta_1.mp3')), 'a mesma fala em outro formato (voz da IA em .mp3) troca o áudio; o velho vai para a lixeira', r.erro || '');
+  r = salvarNena({ arquivo: 'nena_vitoria_1.webm', momento: 'vitoria', fala: 'falaaaa3', origem: 'hacker', audio: b64('v') });
+  ok(r.ok && /^\[fala:falaaaa3:app\]/.test(marca('nena_vitoria_1.webm')), 'origem desconhecida vira "app"');
+  r = salvarNena({ arquivo: 'nena_vitoria_9.webm', momento: 'vitoria', fala: 'Fala Ruim!', audio: b64('v') });
+  ok(!r.ok, 'id de fala estranho é recusado');
+
+  // ---------------------------------------------------------------- convite
+  const falasNena = {
+    inicio: [{ id: 'falainic1', texto: 'Chegou a Nena, cambada! É nóis' }],
+    acerta: [{ id: 'falaaaa1', texto: 'Toma!' }, { id: 'falaaaa2', texto: 'Pega!' }],
+    vitoria: [{ id: 'falaaaa3', texto: 'Ganhei, otário' }],
+    derrota: [{ id: 'faladerr1', texto: 'Foi a cachaça' }, { id: 'Ruim!', texto: 'id ruim' }, { id: 'falavazia', texto: '   ' }],
+  };
+  r = chamar({ acao: 'conviteCriar', senha: 'errada', slug: 'nena', personagem: 'Nena', falas: falasNena });
+  ok(!r.ok && /Senha/.test(r.erro), 'convite: só o dono (com a senha) cria');
+  r = dono('conviteCriar', { slug: 'nena', personagem: 'Nena', falas: falasNena, contador: { acerta: 2, vitoria: 1 } });
+  const codigo = r.convite;
+  ok(r.ok && /^[a-f0-9]{32}$/.test(codigo || '') && propriedades.has('CONVITE_' + codigo), 'convite: conviteCriar devolve o código (guardado nas Propriedades)', r.erro || '');
+  const conv = (acao, mais) => chamar(Object.assign({ acao, convite: codigo }, mais));
+
+  r = conv('conviteAbrir');
+  ok(r.ok && r.nome === 'Nena' && r.slug === 'nena' && r.falas.inicio[0].texto === 'Chegou a Nena, cambada! É nóis' && r.falas.derrota.length === 1
+    && r.falas.acerta[0].arquivo === 'nena_acerta_1.mp3' && r.falas.acerta[0].origem === 'ia' && r.falas.acerta[1].arquivo === 'nena_acerta_2.webm'
+    && !r.falas.inicio[0].arquivo && r.contador.acerta === 2 && r.contador.vitoria === 1 && r.contador.inicio === 0
+    && !JSON.stringify(r).includes('file:///') && !('senha' in r), 'convite: o convidado vê só as falas desse personagem (e quais já têm áudio), sem links do Drive', r.erro || '');
+  r = conv('salvar', { fala: 'falainic1', arquivo: 'nena_inicio_1.webm', mime: 'audio/webm', audio: b64('convidado inicio'), resumo: 'resumo do convidado', slug: 'tata', personagem: 'Tata', origem: 'ia' });
+  ok(r.ok && r.arquivo === 'nena_inicio_1.webm' && ler('nena_inicio_1.webm') === 'convidado inicio'
+    && /^\[fala:falainic1:convidado\] Nena - inicio: Chegou a Nena/.test(marca('nena_inicio_1.webm')) && !fs.existsSync(path.join(pasta, 'nena_falas.txt'))
+    && !r.url && !r.pasta && !fs.existsSync(path.join(raiz, 'Tata', 'nena_inicio_1.webm')),
+  'convite: o convidado grava no personagem do convite (marcado "convidado"), sem mexer no resumo nem receber links', r.erro || marca('nena_inicio_1.webm'));
+  r = conv('salvar', { fala: 'falainic1', arquivo: 'nena_acerta_7.webm', mime: 'audio/webm', audio: b64('x') });
+  ok(!r.ok, 'convite: arquivo de outro momento é recusado');
+  r = conv('salvar', { fala: 'naoexiste1', arquivo: 'nena_acerta_3.webm', mime: 'audio/webm', audio: b64('x') });
+  ok(!r.ok && /saiu da lista/.test(r.erro), 'convite: fala que não está no convite é recusada');
+  r = conv('salvar', { fala: 'falaaaa2', arquivo: 'nena_acerta_2.webm', mime: 'audio/webm', audio: b64('convidado regrava') });
+  ok(r.ok && ler('nena_acerta_2.webm') === 'convidado regrava' && /^\[fala:falaaaa2:convidado\]/.test(marca('nena_acerta_2.webm')), 'convite: regravar troca o áudio da fala', r.erro || '');
+
+  const proibidas = ['gerar', 'transcrever', 'apagar', 'listar', 'baixar', 'testar', 'conviteCriar', 'conviteAtualizar', 'conviteCancelar',
+    'sincronizar', 'resumo', 'vozVer', 'vozClonar', 'vozDefinir', 'vozFalar', 'vozTrocar', 'vozApagar', 'xyz'];
+  const passaram = proibidas.filter((acao) => conv(acao, { senha: SENHA, slug: 'nena', tipo: 'audio', arquivo: 'nena_acerta_2.webm', id: 'id1', texto: 'oi',
+    audio: b64('x'), codigo, falas: {}, resumo: 'x', consentimento: true, nome: 'Nena', historia: 'h' }).ok);
+  ok(!passaram.length && fs.existsSync(path.join(pasta, 'nena_acerta_2.webm')) && propriedades.has('CONVITE_' + codigo),
+    'convite: o convidado não gera, não apaga, não lista, não baixa, não mexe na voz nem no convite (nem mandando a senha junto)', passaram.join());
+  r = chamar({ acao: 'conviteAbrir', convite: 'f'.repeat(32) });
+  const r2 = chamar({ acao: 'conviteAbrir', convite: '../' + codigo });
+  ok(!r.ok && r.conviteInvalido && !r2.ok && r2.conviteInvalido, 'convite: código que não existe é recusado');
+
+  const fotoC = Buffer.from('foto do convidado');
+  r = conv('fotoIniciar', { angulo: 'frente', arquivo: 'nena_frente.jpg', mime: 'image/jpeg', tamanho: fotoC.length, slug: 'tata', origem: 'https://andrecorreadossantos.github.io' });
+  const sessaoC = r.sessao;
+  ok(r.ok && sessaoC && !r.pasta && !r.url, 'convite: o convidado abre o envio da foto', r.erro || '');
+  const sessaoDono = dono('fotoIniciar', { personagem: 'Nena', slug: 'nena', angulo: 'tras', arquivo: 'nena_tras.jpg', mime: 'image/jpeg', tamanho: 5 }).sessao;
+  r = conv('fotoParte', { sessao: sessaoDono, tamanho: 5, inicio: 0, dados: b64('xxxxx') });
+  ok(!r.ok && /inválido/.test(r.erro), 'convite: o convidado não manda pedaço para um envio que não é do convite');
+  r = conv('fotoParte', { sessao: sessaoC, tamanho: fotoC.length, inicio: 0, dados: fotoC.toString('base64') });
+  r = conv('fotoPronta', { angulo: 'frente', arquivo: 'nena_frente.jpg', id: r.id });
+  ok(r.ok && !r.url && !r.pasta && !r.fotos && fs.readFileSync(path.join(pasta, 'Fotos', 'nena_frente.jpg')).equals(fotoC), 'convite: a foto do convidado chega na pasta Fotos do personagem', r.erro || '');
+  r = conv('fotoIniciar', { angulo: 'frente', arquivo: 'tata_frente.jpg', mime: 'image/jpeg', tamanho: 5 });
+  ok(!r.ok, 'convite: foto com o nome de outro personagem é recusada');
+
+  r = dono('conviteAtualizar', { codigo, slug: 'nena', personagem: 'Nena', falas: Object.assign({}, falasNena, { apanha: [{ id: 'falaapan1', texto: 'Ai, porra' }], vitoria: [] }) });
+  const aberto = conv('conviteAbrir');
+  ok(r.ok && aberto.ok && aberto.falas.apanha[0].texto === 'Ai, porra' && aberto.falas.vitoria.length === 0 && aberto.contador.vitoria === 1
+    && aberto.fotos.frente && aberto.fotos.frente.arquivo === 'nena_frente.jpg' && !aberto.fotos.frente.url,
+  'convite: o dono muda as falas e o convidado vê as novas (as tiradas somem; o número usado no Drive continua contando)', r.erro || aberto.erro || '');
+  r = conv('salvar', { fala: 'falaaaa3', arquivo: 'nena_vitoria_2.webm', mime: 'audio/webm', audio: b64('x') });
+  ok(!r.ok && /saiu da lista/.test(r.erro), 'convite: fala que o dono tirou não vai mais para o Drive');
+  r = dono('conviteAtualizar', { codigo, slug: 'tata', falas: falasNena });
+  ok(!r.ok, 'convite: conviteAtualizar com outro personagem é recusado');
+
+  // Muitas falas com acento: o convite vai em pedaços (cada Propriedade guarda até 9 KB) e volta igual.
+  const muitas = {};
+  for (const m of ['inicio', 'acerta', 'especial', 'apanha', 'arremessado', 'vitoria', 'derrota']) {
+    muitas[m] = Array.from({ length: 40 }, (_, i) => ({ id: `fala${m}${i}`, texto: `${i} ação é cachaça, coração, pé de moleque ${'é'.repeat(30)}` }));
+  }
+  r = dono('conviteAtualizar', { codigo, slug: 'nena', personagem: 'Nena', falas: muitas });
+  const partesGrandes = JSON.parse(propriedades.get('CONVITE_' + codigo)).partes;
+  const abertoGrande = conv('conviteAbrir');
+  ok(r.ok && partesGrandes > 5 && abertoGrande.ok && abertoGrande.falas.derrota[39].texto === muitas.derrota[39].texto && abertoGrande.falas.inicio.length === 40,
+    'convite: muitas falas com acento vão em pedaços de até 9 KB e voltam iguais', r.erro || abertoGrande.erro || `${partesGrandes} pedaços`);
+  r = dono('conviteAtualizar', { codigo, slug: 'nena', personagem: 'Nena', falas: falasNena });
+  const pedacos = [...propriedades.keys()].filter((k) => k.startsWith('CONVITE_' + codigo + '_'));
+  ok(r.ok && pedacos.length === 1, 'convite: com menos falas, os pedaços que sobraram são apagados', pedacos.join());
+
+  // ---------------------------------------------------------------- sincronizar (o dono vê o que o convidado gravou)
+  r = dono('sincronizar', { slug: 'nena', personagem: 'Nena' });
+  const doConvidado = r.ok && r.audios.find((a) => a.fala === 'falainic1');
+  ok(r.ok && doConvidado && doConvidado.origem === 'convidado' && doConvidado.arquivo === 'nena_inicio_1.webm' && doConvidado.n === 1 && doConvidado.url
+    && doConvidado.modificado > 0 && r.fotos.frente && r.fotos.frente.url && r.convite === codigo && r.voz === null,
+  'sincronizar: o dono vê o que o convidado gravou (de qual fala, quem gravou e o link), a foto e o convite aberto', r.erro || '');
+  r = dono('resumo', { slug: 'nena', personagem: 'Nena', resumo: 'Nena\nresumo novo\n' });
+  ok(r.ok && ler('nena_falas.txt') === 'Nena\nresumo novo\n', 'resumo: o dono reescreve o resumo das falas');
+
+  // ---------------------------------------------------------------- cancelar
+  r = dono('conviteCriar', { slug: 'nena', personagem: 'Nena', falas: falasNena });
+  const codigo2 = r.convite;
+  ok(r.ok && codigo2 !== codigo && !conv('conviteAbrir').ok && !propriedades.has('CONVITE_' + codigo), 'convite: um link novo para o mesmo personagem cancela o velho');
+  r = dono('conviteCancelar', { codigo: codigo2 });
+  const sobrou = [...propriedades.keys()].filter((k) => k.includes(codigo2));
+  ok(r.ok && r.cancelados === 1 && !sobrou.length && chamar({ acao: 'conviteAbrir', convite: codigo2 }).conviteInvalido,
+    'convite: cancelar faz o link parar na hora (e apaga tudo dele)', sobrou.join());
+  r = dono('conviteAtualizar', { codigo: codigo2, slug: 'nena', falas: falasNena });
+  ok(r.ok && r.cancelado, 'convite: atualizar um convite cancelado avisa o app para esquecer dele');
+
+  // ---------------------------------------------------------------- voz (ElevenLabs)
+  if (!elevenFalso) {
+    if (!propriedades.has('ELEVEN_KEY')) {
+      r = dono('vozClonar', { slug: 'nena', personagem: 'Nena', consentimento: true });
+      ok(!r.ok && /ELEVEN_KEY/.test(r.erro), 'voz: sem a chave da ElevenLabs avisa', r.erro || '');
+    }
+    return;
+  }
+  r = dono('vozFalar', { slug: 'nena', texto: 'oi' });
+  ok(!r.ok && /clone a voz/.test(r.erro), 'voz: sem voz ainda, avisa para clonar');
+  r = dono('vozClonar', { slug: 'nena', personagem: 'Nena', listar: true });
+  const nomes = r.ok ? r.arquivos.map((a) => a.arquivo) : [];
+  ok(r.ok && nomes.join() === 'nena_inicio_1.webm,nena_acerta_2.webm,nena_vitoria_1.webm' && r.arquivos[0].origem === 'convidado' && r.arquivos[0].tamanho > 0,
+    'voz: a lista para clonar tem só gravação de gente (a voz da IA fica de fora)', r.erro || nomes.join());
+  r = dono('vozClonar', { slug: 'nena', personagem: 'Nena', arquivos: nomes });
+  ok(!r.ok && /concordou/.test(r.erro), 'voz: clonar sem o "a pessoa concordou" é recusado');
+  r = dono('vozClonar', { slug: 'nena', personagem: 'Nena', arquivos: ['nena_inicio_1.webm', 'nena_acerta_1.mp3', 'nena_acerta_2.webm'], consentimento: true, tirarRuido: true });
+  let p = ultimo();
+  const campo = (nome) => (p.partes || []).find((x) => x.nome === nome) || {};
+  const mandados = (p.partes || []).filter((x) => x.nome === 'files');
+  ok(r.ok && r.voz.clonada && r.voz.gravacoes === 2 && JSON.parse(propriedades.get('VOZ_nena')).id === r.voz.id && p.url === 'https://api.elevenlabs.io/v1/voices/add'
+    && p.metodo === 'POST' && p.cabecalhos.includes('xi-api-key') && mandados.map((x) => x.arquivo).join() === 'nena_inicio_1.webm,nena_acerta_2.webm'
+    && mandados[0].tamanho === 'convidado inicio'.length && campo('name').valor === 'Fatal Kombate - Nena' && campo('remove_background_noise').valor === 'true',
+  'voz: clona com as gravações escolhidas (multipart com vários "files"; a da IA não vai)', r.erro || mandados.map((x) => x.arquivo).join());
+  const voz1 = r.ok ? r.voz.id : '';
+  r = dono('vozFalar', { slug: 'nena', texto: 'Toma, arrombado!', modelo: 'eleven_v3', estabilidade: 0 });
+  p = ultimo();
+  ok(r.ok && r.mime === 'audio/wav' && Buffer.from(r.audio, 'base64').subarray(0, 4).toString() === 'RIFF' && r.modelo === 'eleven_v3'
+    && p.url === `https://api.elevenlabs.io/v1/text-to-speech/${voz1}?output_format=mp3_44100_128` && p.corpo.model_id === 'eleven_v3'
+    && p.corpo.voice_settings.stability === 0 && p.corpo.text === 'Toma, arrombado!', 'voz: fala o texto com a voz dele (modelo e jeito escolhidos)', r.erro || '');
+  r = dono('vozFalar', { slug: 'nena', texto: 'oi', modelo: 'gpt-voz', estabilidade: 0.33 });
+  p = ultimo();
+  ok(r.ok && p.corpo.model_id === 'eleven_v4' && p.corpo.voice_settings.stability === 0.5, 'voz: modelo e jeito desconhecidos viram os de sempre (v4, natural)');
+  elevenSemModelo = true;
+  r = dono('vozFalar', { slug: 'nena', texto: 'oi', modelo: 'eleven_v4' });
+  elevenSemModelo = false;
+  ok(r.ok && r.modelo === 'eleven_multilingual_v2', 'voz: se a conta não tiver o modelo, usa o Multilingual v2', r.erro || '');
+  r = dono('vozFalar', { slug: 'nena', texto: 'x'.repeat(601) });
+  ok(!r.ok, 'voz: fala longa demais é recusada');
+  const minhaVoz = bipWav(300, 0.4);
+  r = dono('vozTrocar', { slug: 'nena', audio: minhaVoz.toString('base64'), mime: 'audio/wav', tirarRuido: true });
+  p = ultimo();
+  ok(r.ok && Buffer.from(r.audio, 'base64').subarray(0, 4).toString() === 'RIFF' && p.url === `https://api.elevenlabs.io/v1/voice-changer/${voz1}?output_format=mp3_44100_128`
+    && campo('model_id').valor === 'eleven_voice_changer_v2' && campo('audio').arquivo === 'minha_voz.wav' && campo('audio').tamanho === minhaVoz.length
+    && campo('remove_background_noise').valor === 'true', 'voz: troca a sua voz pela dele (voice changer v2)', r.erro || '');
+  elevenTrocaAntiga = true;
+  r = dono('vozTrocar', { slug: 'nena', audio: minhaVoz.toString('base64'), mime: 'audio/wav' });
+  elevenTrocaAntiga = false;
+  ok(r.ok && ultimo().url.includes('/v1/speech-to-speech/') && r.modelo === 'eleven_multilingual_sts_v2', 'voz: sem o caminho novo da troca, usa o speech-to-speech', r.erro || '');
+  r = dono('vozClonar', { slug: 'nena', personagem: 'Nena', consentimento: true });
+  const voz2 = r.ok ? r.voz.id : '';
+  ok(r.ok && voz2 !== voz1 && !vozesFalsas.has(voz1) && vozesFalsas.has(voz2) && r.voz.gravacoes === 3, 'voz: clonar de novo tira a voz velha da ElevenLabs', r.erro || '');
+  r = dono('vozDefinir', { slug: 'nena', voz: 'naoexiste123' });
+  ok(!r.ok && /404/.test(r.erro) && JSON.parse(propriedades.get('VOZ_nena')).id === voz2, 'voz: ID que não existe na ElevenLabs é recusado (a voz continua a mesma)');
+  r = dono('vozDefinir', { slug: 'nena', voz: VOZ_DA_BIBLIOTECA });
+  ok(r.ok && r.voz.nome === 'Voz da biblioteca' && !r.voz.clonada && !vozesFalsas.has(voz2), 'voz: usar uma voz da ElevenLabs pelo ID (a clonada antes sai de lá)', r.erro || '');
+  r = dono('vozVer', { slug: 'nena' });
+  ok(r.ok && r.voz.id === VOZ_DA_BIBLIOTECA, 'voz: vozVer diz a voz do personagem');
+  r = dono('vozApagar', { slug: 'nena' });
+  ok(r.ok && !r.apagadaNaEleven && !propriedades.has('VOZ_nena'), 'voz: tirar a voz (a da biblioteca não é apagada da ElevenLabs)');
+}
+
+// ------------------------------------------------------------------ baixar no PC (ferramentas/baixar_do_drive.mjs)
+
+async function testarBaixarNoPc(ok) {
+  const BASE = path.join(os.tmpdir(), 'fk-baixar-teste');
+  const MARCA_PC = path.join(BASE, '.baixar-teste');
+  if (fs.existsSync(BASE) && !fs.existsSync(MARCA_PC)) { ok(false, `baixar no PC: ${BASE} já existe e não é deste teste`); return; }
+  fs.rmSync(BASE, { recursive: true, force: true });
+  fs.mkdirSync(BASE, { recursive: true });
+  fs.writeFileSync(MARCA_PC, '');
+  const destino = path.join(BASE, 'arquivos');
+  const controle = path.join(destino, '_do_celular');
+  const vozes = path.join(BASE, 'vozes');
+  fs.mkdirSync(vozes, { recursive: true });
+  const temFfmpeg = !spawnSync('ffmpeg', ['-version']).error;
+
+  let modo = 'normal'; // 'velha': responde como a ponte de antes (sem "listar")
+  const servidor = http.createServer((req, res) => {
+    const pedacos = [];
+    req.on('data', (c) => pedacos.push(c));
+    req.on('end', () => {
+      let conteudo;
+      if (modo === 'velha') conteudo = JSON.stringify({ ok: false, erro: 'Ação desconhecida: listar' });
+      else conteudo = (req.method === 'GET' ? contexto.doGet() : contexto.doPost({ postData: { contents: Buffer.concat(pedacos).toString('utf8') } })).conteudo;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(conteudo);
+    });
+  });
+  await new Promise((pronto) => servidor.listen(0, '127.0.0.1', pronto));
+  const link = `http://127.0.0.1:${servidor.address().port}/exec`;
+  const config = (senha) => { fs.mkdirSync(controle, { recursive: true }); fs.writeFileSync(path.join(controle, 'ponte.env'), `PONTE_LINK=${link}\nPONTE_SENHA=${senha}\n`); };
+  const registro = () => (fs.existsSync(path.join(controle, 'registro.txt')) ? fs.readFileSync(path.join(controle, 'registro.txt'), 'utf8') : '');
+  const rodar = async (...mais) => {
+    const antes = registro().length;
+    const filho = spawn(process.execPath, [path.join(APP, 'ferramentas', 'baixar_do_drive.mjs'), '--destino', destino, '--pasta', controle, '--vozes', vozes, ...mais], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let saida = '';
+    filho.stdout.on('data', (c) => { saida += c; });
+    filho.stderr.on('data', (c) => { saida += c; });
+    const codigo = await new Promise((fim) => filho.on('close', fim));
+    return { codigo, saida, novo: registro().slice(antes) };
+  };
+  const audioDeVerdade = (arquivo, filtro) => {
+    const r = spawnSync('ffmpeg', ['-nostdin', '-y', '-v', 'error', '-f', 'lavfi', '-i', filtro, '-c:a', 'libopus', '-b:a', '48k', arquivo]);
+    return r.status === 0 ? fs.readFileSync(arquivo) : null;
+  };
+  const somA = temFfmpeg ? audioDeVerdade(path.join(BASE, 'a.webm'), 'sine=frequency=440:duration=0.8') : Buffer.from('audio A');
+  const somB = temFfmpeg ? audioDeVerdade(path.join(BASE, 'b.webm'), 'sine=frequency=660:duration=0.6') : Buffer.from('audio B');
+  const mudo = temFfmpeg ? audioDeVerdade(path.join(BASE, 'm.webm'), 'anullsrc=r=48000:cl=mono:d=0.5') : Buffer.from('mudo');
+  const salvarAudio = (arquivo, bytes, momento) => chamar({ acao: 'salvar', senha: SENHA, personagem: 'Zé Pinga', slug: 'ze_pinga', arquivo, momento,
+    mime: 'audio/webm;codecs=opus', texto: 'fala', audio: bytes.toString('base64'), resumo: 'Zé Pinga\n' + arquivo + '\n' });
+
+  try {
+    // Sem link e senha: a tarefa agendada fica quieta; à mão, avisa.
+    let r = await rodar('--agendado');
+    ok(r.codigo === 0 && r.novo === '' && !fs.existsSync(path.join(destino, 'Tata')), 'PC: agendado, sem o ponte.env não faz nada nem escreve no registro', r.novo.trim());
+    r = await rodar();
+    ok(r.codigo === 0 && /Falta o link/.test(r.novo) && !fs.existsSync(path.join(destino, 'Tata')), 'PC: sem o ponte.env só avisa (rode o Baixar do celular.cmd)', r.novo.trim());
+    config('errada');
+    r = await rodar();
+    ok(/Senha errada/.test(r.novo) && !fs.existsSync(path.join(destino, 'Tata')), 'PC: senha errada não baixa nada', r.novo.trim());
+    config(SENHA);
+    modo = 'velha';
+    r = await rodar();
+    modo = 'normal';
+    ok(/desatualizada/.test(r.novo) && !fs.existsSync(path.join(destino, 'Tata')), 'PC: ponte velha avisa para colar a versão 5', r.novo.trim());
+
+    // Primeira vez: cria a pasta do personagem, baixa áudios, resumo e foto, e põe as falas no jogo.
+    salvarAudio('ze_pinga_acerta_1.webm', somA, 'acerta');
+    salvarAudio('ze_pinga_especial_1.webm', somB, 'especial');
+    salvarAudio('ze_pinga_apanha_1.webm', mudo, 'apanha');
+    fs.writeFileSync(path.join(vozes, 'ze_pinga_inicio_1.ogg'), 'feito à mão');
+    salvarAudio('ze_pinga_inicio_1.webm', somA, 'inicio');
+    const foto = Buffer.alloc(30000);
+    for (let i = 0; i < foto.length; i++) foto[i] = (i * 13 + 5) % 256;
+    let f = chamar({ acao: 'fotoIniciar', senha: SENHA, personagem: 'Zé Pinga', slug: 'ze_pinga', angulo: 'frente', arquivo: 'ze_pinga_frente.jpg', mime: 'image/jpeg', tamanho: foto.length });
+    f = chamar({ acao: 'fotoParte', senha: SENHA, sessao: f.sessao, tamanho: foto.length, inicio: 0, dados: foto.toString('base64') });
+    chamar({ acao: 'fotoPronta', senha: SENHA, personagem: 'Zé Pinga', slug: 'ze_pinga', angulo: 'frente', arquivo: 'ze_pinga_frente.jpg', id: f.id });
+    contexto.PEDACO_BAIXAR = 4096; // a foto vem em vários pedaços
+    r = await rodar();
+    const ze = path.join(destino, 'Zé Pinga');
+    const falas = path.join(ze, 'falas do celular');
+    const fotos = path.join(ze, 'fotos do celular');
+    const ler = (c) => (fs.existsSync(c) ? fs.readFileSync(c) : Buffer.alloc(0));
+    ok(r.codigo === 0 && fs.existsSync(path.join(destino, 'Tata')) && ler(path.join(falas, 'ze_pinga_acerta_1.webm')).equals(somA)
+      && ler(path.join(falas, 'ze_pinga_especial_1.webm')).equals(somB) && /ze_pinga_apanha_1/.test(ler(path.join(falas, 'ze_pinga_falas.txt')).toString()) === false
+      && ler(path.join(falas, 'ze_pinga_falas.txt')).toString().startsWith('Zé Pinga') && ler(path.join(fotos, 'ze_pinga_frente.jpg')).equals(foto)
+      && /Pasta nova do personagem: arquivos\/Zé Pinga/.test(r.novo), 'PC: cria a pasta de cada personagem e baixa áudios, resumo e foto (em pedaços) iguais aos do Drive', r.novo.trim().split('\n').slice(-4).join(' | '));
+    const ogg = (n) => path.join(vozes, n + '.ogg');
+    const ehOgg = (c) => fs.existsSync(c) && fs.readFileSync(c).subarray(0, 4).toString() === 'OggS';
+    if (temFfmpeg) {
+      ok(ehOgg(ogg('ze_pinga_acerta_1')) && ehOgg(ogg('ze_pinga_especial_1')) && !fs.existsSync(ogg('ze_pinga_apanha_1')) && /Sem som/.test(r.novo),
+        'PC: as falas vão para o jogo em .ogg (a sem som não vai)', fs.readdirSync(vozes).join());
+      ok(fs.readFileSync(ogg('ze_pinga_inicio_1'), 'utf8') === 'feito à mão' && /já tem ze_pinga_inicio_1\.ogg/.test(r.novo), 'PC: não troca uma fala do jogo feita fora do app', '');
+      const sonda = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,channels,sample_rate', '-of', 'csv=p=0', ogg('ze_pinga_acerta_1')], { encoding: 'utf8' });
+      ok(String(sonda.stdout).trim() === 'vorbis,48000,1', 'PC: .ogg Vorbis mono 48 kHz, como o levar_para_o_jogo.sh', String(sonda.stdout).trim());
+    }
+    const mtime = fs.statSync(path.join(fotos, 'ze_pinga_frente.jpg')).mtimeMs;
+    const pedidosAntes = pedidosFeitos.length;
+    r = await rodar();
+    const agendadoSemNada = await rodar('--agendado');
+    ok(agendadoSemNada.novo === '', 'PC: agendado, sem nada novo não escreve no registro', agendadoSemNada.novo.trim());
+    ok(/Nada novo no Drive/.test(r.novo) && fs.statSync(path.join(fotos, 'ze_pinga_frente.jpg')).mtimeMs === mtime
+      && pedidosFeitos.slice(pedidosAntes).every((p) => !p.baixar), 'PC: da segunda vez, sem nada novo, não baixa de novo', r.novo.trim());
+
+    // Regravou no celular: a velha (e o .ogg dela) vai para "antigas" e a nova entra.
+    salvarAudio('ze_pinga_acerta_1.webm', somB, 'acerta');
+    r = await rodar();
+    const antigas = path.join(falas, 'antigas');
+    const naAntigas = fs.existsSync(antigas) ? fs.readdirSync(antigas) : [];
+    ok(ler(path.join(falas, 'ze_pinga_acerta_1.webm')).equals(somB) && naAntigas.some((x) => x.endsWith('_ze_pinga_acerta_1.webm'))
+      && !naAntigas.some((x) => x.endsWith('_falas.txt')) && ler(path.join(falas, 'ze_pinga_falas.txt')).toString().includes('acerta_1')
+      && (!temFfmpeg || (naAntigas.some((x) => x.endsWith('_ze_pinga_acerta_1.ogg')) && ehOgg(ogg('ze_pinga_acerta_1')))),
+    'PC: fala regravada no celular troca a do PC e a do jogo (a velha fica em "antigas")', naAntigas.join());
+
+    // Apagou no celular: sai do PC e do jogo, mas fica em "antigas" (nada é apagado).
+    chamar({ acao: 'apagar', senha: SENHA, personagem: 'Zé Pinga', slug: 'ze_pinga', tipo: 'audio', arquivo: 'ze_pinga_especial_1.webm' });
+    r = await rodar();
+    const naAntigas2 = fs.readdirSync(antigas);
+    ok(!fs.existsSync(path.join(falas, 'ze_pinga_especial_1.webm')) && !fs.existsSync(ogg('ze_pinga_especial_1'))
+      && naAntigas2.some((x) => x.endsWith('_ze_pinga_especial_1.webm')) && (!temFfmpeg || naAntigas2.some((x) => x.endsWith('_ze_pinga_especial_1.ogg')))
+      && /Apagado no celular/.test(r.novo), 'PC: fala apagada no celular sai do PC e do jogo e fica em "antigas"', r.novo.trim());
+
+    // --apagar (a fala que saiu da lista do app pelo ✕ e não mostra mais o 🗑): vai para a lixeira do Drive e, na
+    // mesma vez, sai do PC e do jogo para "antigas". Um nome que não está no Drive só avisa.
+    r = await rodar('--apagar', 'ze_pinga_acerta_1.webm,ze_pinga_vitoria_9.webm');
+    const naAntigas3 = fs.readdirSync(antigas);
+    const noDrive = chamar({ acao: 'listar', senha: SENHA }).personagens.flatMap((x) => x.arquivos.map((a) => a.nome));
+    ok(!fs.existsSync(path.join(falas, 'ze_pinga_acerta_1.webm')) && !fs.existsSync(ogg('ze_pinga_acerta_1')) && !noDrive.includes('ze_pinga_acerta_1.webm')
+      && naAntigas3.filter((x) => x.endsWith('_ze_pinga_acerta_1.webm')).length === 2 && /lixeira do Drive/.test(r.novo)
+      && /não achei ze_pinga_vitoria_9\.webm/.test(r.novo) && fs.existsSync(path.join(falas, 'ze_pinga_falas.txt')),
+    'PC: --apagar põe a fala na lixeira do Drive e guarda a do PC e a do jogo em "antigas"', r.novo.trim());
+
+    // Tirou a foto de novo: a nova entra, a velha fica em "antigas".
+    const foto2 = Buffer.from('foto nova do Zé');
+    f = chamar({ acao: 'fotoIniciar', senha: SENHA, personagem: 'Zé Pinga', slug: 'ze_pinga', angulo: 'frente', arquivo: 'ze_pinga_frente.jpg', mime: 'image/jpeg', tamanho: foto2.length });
+    f = chamar({ acao: 'fotoParte', senha: SENHA, sessao: f.sessao, tamanho: foto2.length, inicio: 0, dados: foto2.toString('base64') });
+    chamar({ acao: 'fotoPronta', senha: SENHA, personagem: 'Zé Pinga', slug: 'ze_pinga', angulo: 'frente', arquivo: 'ze_pinga_frente.jpg', id: f.id });
+    r = await rodar();
+    const fotosAntigas = path.join(fotos, 'antigas');
+    ok(ler(path.join(fotos, 'ze_pinga_frente.jpg')).equals(foto2) && fs.existsSync(fotosAntigas)
+      && fs.readdirSync(fotosAntigas).some((x) => x.endsWith('_ze_pinga_frente.jpg') && fs.readFileSync(path.join(fotosAntigas, x)).equals(foto)),
+    'PC: foto tirada de novo troca a do PC (a velha fica em "antigas")', r.novo.trim());
+
+    // A fala mudou de formato no Drive (a voz da IA em .mp3 ou .wav no lugar do .webm gravado): o .webm e o .ogg
+    // velhos vão para "antigas" e o .ogg novo sai do arquivo novo, na mesma vez.
+    const salvarVitoria = (arquivo, bytes, mime) => chamar({ acao: 'salvar', senha: SENHA, personagem: 'Zé Pinga', slug: 'ze_pinga', arquivo,
+      momento: 'vitoria', mime, texto: 'ganhei', fala: 'falavit01', origem: 'app', audio: bytes.toString('base64') });
+    salvarVitoria('ze_pinga_vitoria_1.webm', somA, 'audio/webm');
+    await rodar();
+    const oggVitoria = temFfmpeg && ehOgg(ogg('ze_pinga_vitoria_1')) ? fs.readFileSync(ogg('ze_pinga_vitoria_1')) : Buffer.alloc(0);
+    salvarVitoria('ze_pinga_vitoria_1.wav', bipWav(523, 0.7), 'audio/wav');
+    r = await rodar();
+    const naAntigas4 = fs.readdirSync(antigas);
+    ok(!fs.existsSync(path.join(falas, 'ze_pinga_vitoria_1.webm')) && ler(path.join(falas, 'ze_pinga_vitoria_1.wav')).length > 1000
+      && naAntigas4.some((x) => x.endsWith('_ze_pinga_vitoria_1.webm'))
+      && (!temFfmpeg || (oggVitoria.length > 0 && ehOgg(ogg('ze_pinga_vitoria_1')) && !fs.readFileSync(ogg('ze_pinga_vitoria_1')).equals(oggVitoria)
+        && naAntigas4.some((x) => x.endsWith('_ze_pinga_vitoria_1.ogg')))),
+    'PC: a fala que mudou de formato no Drive (.webm → .wav/.mp3 da voz da IA) troca a do jogo na mesma vez', r.novo.trim());
+
+    // Outra janela já baixando: esta para sem mexer.
+    fs.writeFileSync(path.join(controle, 'baixando.trava'), JSON.stringify({ pid: process.pid, quando: Date.now() }));
+    r = await rodar();
+    ok(/Já está baixando/.test(r.novo) && fs.existsSync(path.join(controle, 'baixando.trava')), 'PC: duas vezes ao mesmo tempo não baixam juntas', r.novo.trim());
+    fs.rmSync(path.join(controle, 'baixando.trava'), { force: true });
+
+    // Sem internet (ponte fora do ar): avisa e não mexe em nada.
+    await new Promise((fim) => servidor.close(fim));
+    const antesDeFora = fs.readdirSync(falas).join();
+    r = await rodar();
+    ok(r.codigo === 0 && /Não deu para falar com a ponte/.test(r.novo) && fs.readdirSync(falas).join() === antesDeFora, 'PC: sem internet só avisa e tenta na próxima vez', r.novo.trim());
+    r = await rodar('--agendado');
+    ok(r.novo === '', 'PC: agendado, o mesmo aviso de sem internet não se repete no registro', r.novo.trim());
+    ok(!/teste123/.test(registro()) && !/teste123/.test(r.saida), 'PC: a senha não aparece no registro');
+  } finally {
+    contexto.PEDACO_BAIXAR = 8 * 1024 * 1024;
+    if (servidor.listening) servidor.close();
+  }
 }
 
 // ------------------------------------------------------------------ servidores

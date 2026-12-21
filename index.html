@@ -10,6 +10,14 @@
   <link rel="icon" href="icones/icone-192.png">
   <link rel="apple-touch-icon" href="icones/icone-192.png">
   <link rel="stylesheet" href="estilo.css">
+  <!-- Link de convite (ou app aberto no modo convite): esconde já o que é só do dono, antes de desenhar. -->
+  <script>
+    try {
+      if (location.hash.indexOf('convite=') >= 0 || (localStorage.getItem('fk-falas-modo') || '').indexOf('convite:') === 0) {
+        document.documentElement.classList.add('convidado');
+      }
+    } catch (e) { /* sem localStorage: modo do dono */ }
+  </script>
 </head>
 <body>
   <header class="topo">
@@ -21,12 +29,27 @@
   </header>
 
   <main>
-    <section id="aviso-ponte" class="aviso" hidden>
+    <!-- Só no link de convite: quem abriu grava as falas e tira as fotos de UM personagem. -->
+    <section id="boas-vindas" class="cartao so-convidado">
+      <h2 id="bv-titulo">Carregando o convite…</h2>
+      <div id="bv-texto">
+        <p>Você foi convidado(a) para gravar as falas de <b class="bv-nome"></b> no <b>Fatal Kombate</b>, o jogo de luta da turma.</p>
+        <ol>
+          <li>Abra cada momento (Início, Acerta…), leia a fala e toque em <b>● Gravar</b>. Fale com emoção, do seu jeito. Pode regravar quantas vezes quiser.</li>
+          <li>Em <b>Fotos</b>, tire as 4 fotos (de frente, dos dois lados e de costas).</li>
+        </ol>
+        <p class="dica">Tudo vai sozinho para quem te mandou o link. Sem internet, fica guardado aqui e vai quando ela voltar.
+          Suas gravações podem ser usadas para criar uma voz de IA parecida com a sua (ElevenLabs), só para o jogo.</p>
+      </div>
+      <p id="bv-status" class="status" aria-live="polite"></p>
+    </section>
+
+    <section id="aviso-ponte" class="aviso so-dono" hidden>
       <p>Falta ligar a <b>ponte</b> (o script na sua conta Google que guarda as chaves e salva no Drive).</p>
       <button id="bt-abrir-ajustes" class="botao">Abrir ajustes</button>
     </section>
 
-    <section class="cartao">
+    <section class="cartao so-dono">
       <div class="linha">
         <select id="sel-personagem" aria-label="Personagem"></select>
         <button id="bt-novo" class="botao secundario">+ Novo</button>
@@ -83,12 +106,32 @@
       <input id="in-galeria" type="file" accept="image/*" hidden>
     </details>
 
+    <!-- Convite: link para a própria pessoa gravar as falas e tirar as fotos dela (só deste personagem). -->
+    <details id="convite" class="cartao sanfona-cartao so-dono">
+      <summary><h2>Convite</h2><span id="resumo-convite" class="momento-resumo"></span></summary>
+      <p class="dica">Mande um link para a própria pessoa gravar as falas e tirar as fotos dela, no celular dela.
+        Ela só vê as falas <b>deste</b> personagem: não muda o texto, não apaga, não gera e não vê os outros.
+        O que ela gravar aparece aqui (☁, com a etiqueta <b>dele</b>). Mudou as falas? O link mostra as novas sozinho.</p>
+      <div id="convite-corpo"></div>
+      <p id="convite-status" class="status" aria-live="polite"></p>
+    </details>
+
+    <!-- Voz da ElevenLabs: clonar a voz da pessoa, a IA falar com ela e trocar a sua voz pela dela. -->
+    <details id="voz" class="cartao sanfona-cartao so-dono">
+      <summary><h2>Voz</h2><span id="resumo-voz" class="momento-resumo"></span></summary>
+      <p class="dica">Com a voz dele pronta, cada fala ganha <b>🗣</b> (a ElevenLabs fala o texto com a voz dele) e
+        <b>🔁</b> (você grava com a sua voz e ela troca pela dele). Você ouve antes e só vai para o Drive o que escolher.
+        Gasta créditos da ElevenLabs a cada vez.</p>
+      <div id="voz-corpo"></div>
+      <p id="voz-status" class="status" aria-live="polite"></p>
+    </details>
+
     <div id="momentos"></div>
 
     <section class="cartao rodape">
       <p id="pendentes" class="status"></p>
       <div class="linha">
-        <a id="link-pasta" class="botao secundario" target="_blank" rel="noopener" hidden>Abrir pasta no Drive</a>
+        <a id="link-pasta" class="botao secundario so-dono" target="_blank" rel="noopener" hidden>Abrir pasta no Drive</a>
       </div>
     </section>
   </main>
@@ -96,41 +139,60 @@
   <dialog id="dlg-ajustes">
     <form method="dialog" id="form-ajustes">
       <h2>Ajustes</h2>
-      <label class="campo">
+      <label class="campo so-dono">
         <span>Link da ponte (termina em /exec)</span>
         <input id="aj-ponte" type="url" autocomplete="off" placeholder="https://script.google.com/macros/s/.../exec">
       </label>
-      <label class="campo">
+      <label class="campo so-dono">
         <span>Senha da ponte</span>
         <input id="aj-senha" type="password" autocomplete="off">
       </label>
-      <label class="campo">
+      <label class="campo so-dono">
         <span>Modelo do Grok (xAI, pago por uso)</span>
         <select id="aj-modelo-grok">
           <option value="grok-4.7">Grok 4.7 (o melhor)</option>
           <option value="grok-4.3">Grok 4.3 (mais barato)</option>
         </select>
       </label>
-      <label class="campo">
+      <label class="campo so-dono">
         <span>Capricho da IA (Grok e Claude)</span>
         <select id="aj-esforco">
           <option value="low">Rápido</option>
           <option value="medium">Caprichado (mais lento e mais caro)</option>
         </select>
       </label>
-      <label class="campo">
+      <label class="campo so-dono">
         <span>Falas por momento</span>
         <select id="aj-quantas">
           <option>3</option><option>4</option><option>5</option><option>6</option>
+        </select>
+      </label>
+      <label class="campo so-dono">
+        <span>Modelo da voz da IA (ElevenLabs, pago por letra)</span>
+        <select id="aj-modelo-voz">
+          <option value="eleven_v4">v4 (mais emoção)</option>
+          <option value="eleven_v3">v3</option>
+          <option value="eleven_multilingual_v2">Multilingual v2 (mais estável)</option>
+          <option value="eleven_flash_v2_5">Flash 2.5 (rápido, metade do preço)</option>
+        </select>
+      </label>
+      <label class="campo so-dono">
+        <span>Jeito da voz da IA</span>
+        <select id="aj-estabilidade">
+          <option value="0">Solta (mais emoção, muda a cada vez)</option>
+          <option value="0.5">Natural</option>
+          <option value="1">Firme (sempre igual, menos emoção)</option>
         </select>
       </label>
       <label class="marcar">
         <input id="aj-filtro" type="checkbox">
         <span>Filtro de ruído do celular ao gravar (bom no bar barulhento)</span>
       </label>
+      <p class="dica so-convidado">Este app está no modo convite: só as falas e as fotos de um personagem.</p>
       <p id="aj-status" class="status" aria-live="polite"></p>
       <div class="linha">
-        <button id="bt-testar" type="button" class="botao secundario">Testar ponte</button>
+        <button id="bt-sair-convite" type="button" class="botao secundario so-convidado">Sair do convite</button>
+        <button id="bt-testar" type="button" class="botao secundario so-dono">Testar ponte</button>
         <button value="salvar" class="botao">Salvar</button>
       </div>
     </form>
@@ -144,6 +206,45 @@
     <button id="gr-parar" class="gr-parar" disabled>PARAR</button>
     <button id="gr-cancelar" class="botao secundario">Cancelar</button>
   </div>
+
+  <!-- Voz da IA ou voz trocada: ouve antes de usar. -->
+  <div id="previa" class="gravador" hidden>
+    <p id="pv-momento" class="gr-momento"></p>
+    <p id="pv-texto" class="gr-texto"></p>
+    <p id="pv-estado" class="gr-tempo"></p>
+    <div class="pv-linha">
+      <button id="pv-ouvir" class="botao" disabled>▶ Ouvir</button>
+      <button id="pv-original" class="botao secundario" hidden>▶ A sua gravação</button>
+    </div>
+    <button id="pv-usar" class="botao grande pv-usar" disabled>✔ Usar esta</button>
+    <div class="pv-linha">
+      <button id="pv-outra" class="botao secundario" disabled>↻ Outra</button>
+      <button id="pv-descartar" class="botao secundario">✕ Descartar</button>
+    </div>
+  </div>
+
+  <!-- Clonar a voz: escolher as gravações da pessoa e confirmar que ela concordou. -->
+  <dialog id="dlg-clonar">
+    <form method="dialog" id="form-clonar">
+      <h2>Clonar a voz</h2>
+      <p class="dica">Escolha gravações da própria pessoa: o ideal é de 1 a 2 minutos no total, só a voz dela, sem música.
+        A voz fica na sua conta da ElevenLabs (clonar precisa do plano Starter ou maior).</p>
+      <div id="cl-lista" class="cl-lista"></div>
+      <label class="marcar">
+        <input id="cl-ruido" type="checkbox" checked>
+        <span>Tirar o barulho de fundo (gravado no bar)</span>
+      </label>
+      <label class="marcar">
+        <input id="cl-consentimento" type="checkbox">
+        <span>A pessoa concordou em ter a voz clonada pela ElevenLabs, só para o jogo.</span>
+      </label>
+      <p id="cl-status" class="status" aria-live="polite"></p>
+      <div class="linha">
+        <button value="cancelar" class="botao secundario" formnovalidate>Cancelar</button>
+        <button id="cl-clonar" value="clonar" class="botao">🧬 Clonar</button>
+      </div>
+    </form>
+  </dialog>
 
   <div id="aviso" class="toast" role="status" aria-live="polite" hidden></div>
 
