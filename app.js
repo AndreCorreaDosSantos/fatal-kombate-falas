@@ -65,6 +65,7 @@ const convidado = (() => {
 const CHAVE_ESTADO = convidado ? `${CHAVE}-convite-${convidado}` : CHAVE;
 document.documentElement.classList.toggle('convidado', !!convidado);
 
+const VERSAO_APP = 17; // igual ao número do CACHE em sw.js
 let estado = carregar();
 let ocupado = false;
 let ditado = null;
@@ -2792,6 +2793,7 @@ function ligar() {
     puxarCopias();
   });
 
+  $('aj-versao').textContent = 'Versão do app: ' + VERSAO_APP;
   $('bt-corrigir').onclick = () => {
     const st = $('corrigir-status');
     const r = corrigirFalas($('corrigir-texto').value);
@@ -3109,9 +3111,37 @@ function comecar() {
     puxarCopias();
     setInterval(() => { if (document.visibilityState === 'visible') puxarCopias({ seNaoFez: true }); }, 60000);
   }
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-  }
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.search.includes('sw=1'))) cuidarDaVersao();
+}
+
+// Versão nova publicada: o app aberto (ou só minimizado no celular) ficava na velha até alguém recarregar. Agora
+// ele procura ao abrir, ao voltar para ele e a cada 5 min, e recarrega sozinho quando ninguém está no meio de algo.
+function cuidarDaVersao() {
+  const sw = navigator.serviceWorker;
+  const jaTinha = !!sw.controller; // na primeira vez não há versão velha para trocar
+  let trocando = false;
+  sw.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    const procurar = () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); };
+    document.addEventListener('visibilitychange', procurar);
+    setInterval(procurar, 300000);
+    procurar();
+  }).catch(() => {});
+  sw.addEventListener('controllerchange', () => {
+    if (!jaTinha || trocando) return;
+    trocando = true;
+    const tentar = () => {
+      if (noMeioDeAlgo()) { setTimeout(tentar, 2000); return; }
+      guardar(true);
+      location.reload();
+    };
+    tentar();
+  });
+}
+
+function noMeioDeAlgo() {
+  const foco = document.activeElement;
+  return !!(gravacao || ditado || ocupado || enviando || enviandoFotos || ouvindo || emLote || document.querySelector('dialog[open]')
+    || !$('gravador').hidden || !$('previa').hidden || (foco && /^(INPUT|TEXTAREA|SELECT)$/.test(foco.tagName)));
 }
 
 comecar();
