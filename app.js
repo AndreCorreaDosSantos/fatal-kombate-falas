@@ -569,6 +569,10 @@ function acertarFala(div, f) {
     est.dataset.acao = 'reenviar';
     est.append('⚠ ' + f.arquivo + ' não foi para o Drive: ' + (f.erro || '') + ' Toque aqui para tentar de novo.');
   }
+  if (f.ouvir) est.append(' · 👂 transcrevendo…');
+  else if (f.antes) {
+    est.append(el('button', { class: 'texto-antes', type: 'button', 'data-acao': 'texto-antes', title: 'Antes: ' + f.antes }, '↩ Texto de antes'));
+  }
 }
 
 function redesenharFala(f) {
@@ -1114,9 +1118,10 @@ async function gravarFala(id) {
   if (!achou || gravacao || ditado) return;
   const { m, f } = achou;
   if (!p.slug) { avisar('Ponha o nome do personagem antes de gravar.', true); return; }
-  if (!f.texto.trim()) { avisar('Escreva a fala antes de gravar.', true); return; }
+  // Sem texto também dá: o que for dito vira o texto (ouvirPendentes). Precisa da ponte.
+  if (!f.texto.trim() && (convidado || !estado.ajustes.ponte)) { avisar('Escreva a fala antes de gravar.', true); return; }
   if (!estado.ajustes.ponte) avisar('A ponte não está ligada: o áudio fica no celular até você ligar.', true);
-  const r = await gravarNaTela(`${p.nome} · ${nomeDoMomento(m)}`, f.texto);
+  const r = await gravarNaTela(`${p.nome} · ${nomeDoMomento(m)}`, f.texto || 'Pode falar: o texto sai do que você disser.');
   if (!r) return;
   await guardarGravacao(p, m, f, r.blob, r.mime, 'app');
 }
@@ -1143,13 +1148,128 @@ async function guardarGravacao(p, m, f, blob, mime, origem) {
   f.erro = '';
   f.versao = versao;
   f.origem = convidado ? 'convidado' : origem;
+  delete f.antes;
+  // Gravada com a voz de alguém: o texto passa a ser o que foi dito. A voz da IA já fala o próprio texto.
+  if (!convidado && origem !== 'ia') f.ouvir = { versao, texto: f.texto };
+  else delete f.ouvir;
   guardar(true);
   redesenharFala(f);
   desenharSlug();
   desenharRodape();
   desenharBoasVindas();
   enviarPendentes();
+  ouvirPendentes();
   return true;
+}
+
+// ------------------------------------------------------------------ transcrever na hora
+//
+// Gravou, a ponte ouve (o Whisper do Groq, o mesmo do ditado) e o texto da fala vira o que foi dito (pedido do
+// usuário em 25/12/2026). f.ouvir marca a que falta ouvir: sem internet ela espera e vai depois, como o áudio.
+// Se deu quase igual ao que estava escrito, fica o escrito: a diferença é erro de quem ouviu ("Brona" por "Bruna").
+// f.antes guarda o texto trocado, para o ↩. Mudou o texto à mão enquanto a ponte ouvia: vale o da mão.
+const QUASE_IGUAL = 0.85;
+
+function parecidas(a, b) {
+  const limpa = (t) => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const x = limpa(a);
+  const y = limpa(b);
+  if (!x || !y) return 0;
+  const linha = Array.from({ length: y.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= x.length; i++) {
+    let canto = linha[0];
+    linha[0] = i;
+    for (let j = 1; j <= y.length; j++) {
+      const cima = linha[j];
+      linha[j] = Math.min(cima + 1, linha[j - 1] + 1, canto + (x[i - 1] === y[j - 1] ? 0 : 1));
+      canto = cima;
+    }
+  }
+  return 1 - linha[y.length] / Math.max(x.length, y.length);
+}
+
+// Põe o texto na fala e na tela.
+function mudarTexto(f, texto) {
+  f.texto = texto;
+  const ta = document.querySelector(`.fala[data-id="${f.id}"] .texto`);
+  if (ta) { ta.value = texto; autoAltura(ta); }
+  redesenharFala(f);
+}
+
+function proximaParaOuvir() {
+  for (const p of Object.values(estado.personagens)) {
+    for (const m of MOMENTOS) for (const f of p.falas[m.id] || []) if (f.ouvir) return { p, f };
+  }
+  return null;
+}
+
+let ouvindo = false;
+async function ouvirPendentes() {
+  if (ouvindo || convidado || !estado.ajustes.ponte || !proximaParaOuvir()) return;
+  if (!navigator.onLine) { agendarReenvio(); return; }
+  ouvindo = true;
+  const mudou = new Set();
+  try {
+    for (let vez = proximaParaOuvir(); vez; vez = proximaParaOuvir()) {
+      const { p, f } = vez;
+      const pedido = f.ouvir;
+      const a = await lerAudio(chaveDaFala(f)).catch(() => null);
+      let texto = '';
+      let erro = '';
+      if (a) {
+        try {
+          texto = (await ponte('transcrever', { audio: await base64(a.blob), mime: a.mime || a.blob.type })).texto;
+        } catch (x) {
+          if (x.rede || /429/.test(x.message)) { agendarReenvio(); return; } // continua marcada: tenta depois
+          erro = x.message;
+        }
+      }
+      if (f.ouvir !== pedido) continue; // regravou enquanto ouvia: ouve a nova
+      delete f.ouvir;
+      if (erro) avisar('Gravou, mas não deu para transcrever: ' + erro, true);
+      else if (texto && f.texto === pedido.texto && parecidas(texto, f.texto) < QUASE_IGUAL) {
+        f.antes = f.texto;
+        mudarTexto(f, texto);
+        mudou.add(p);
+      }
+      guardar(true);
+      redesenharFala(f);
+    }
+  } finally {
+    ouvindo = false;
+    for (const p of mudou) mandarResumo(p);
+  }
+}
+
+// O _falas.txt do Drive com os textos de agora.
+function mandarResumo(p) {
+  if (p.slug && temGravacao(p)) ponte('resumo', { slug: p.slug, personagem: p.nome.trim(), resumo: resumo(p) }).catch(() => {});
+}
+
+// Correções coladas (Ajustes): uma fala por linha, "tata_inicio_2 | o texto certo". A fala é achada pelo nome do
+// arquivo, em qualquer personagem.
+function corrigirFalas(colado) {
+  const porArquivo = new Map();
+  for (const p of Object.values(estado.personagens)) {
+    for (const m of MOMENTOS) for (const f of p.falas[m.id] || []) if (f.arquivo) porArquivo.set(f.arquivo.replace(/\.[^.]+$/, ''), { p, f });
+  }
+  const r = { mudou: 0, iguais: 0, faltou: [] };
+  const mexidos = new Set();
+  for (const linha of colado.split(/\r?\n/)) {
+    const c = /^\s*([a-z0-9_]+)(?:\.\w+)?\s*\|\s*(.+?)\s*$/.exec(linha);
+    if (!c) continue;
+    const achou = porArquivo.get(c[1]);
+    if (!achou) { r.faltou.push(c[1]); continue; }
+    if (achou.f.texto === c[2]) { r.iguais++; continue; }
+    achou.f.antes = achou.f.texto;
+    delete achou.f.ouvir;
+    mudarTexto(achou.f, c[2]);
+    mexidos.add(achou.p);
+    r.mudou++;
+  }
+  guardar(true);
+  for (const p of mexidos) mandarResumo(p);
+  return r;
 }
 
 // Tira o áudio do Drive (vai para a lixeira de lá, que guarda por 30 dias). A fala continua na lista, sem
@@ -1432,6 +1552,7 @@ function mandarDireto(url, blob, aoAndar) {
 
 function enviarTudo() {
   enviarPendentes();
+  ouvirPendentes();
   enviarFotos();
   if (!convidado) atualizarConvites();
 }
@@ -2671,6 +2792,17 @@ function ligar() {
     puxarCopias();
   });
 
+  $('bt-corrigir').onclick = () => {
+    const st = $('corrigir-status');
+    const r = corrigirFalas($('corrigir-texto').value);
+    st.className = 'status ' + (r.mudou || r.iguais ? 'bom' : 'erro');
+    st.textContent = !r.mudou && !r.iguais && !r.faltou.length ? 'Nada para corrigir: cole uma fala por linha, como "tata_inicio_2 | o texto certo".'
+      : `${r.mudou} texto${r.mudou === 1 ? '' : 's'} corrigido${r.mudou === 1 ? '' : 's'}`
+        + (r.iguais ? `, ${r.iguais} já estava${r.iguais === 1 ? '' : 'm'} certo${r.iguais === 1 ? '' : 's'}` : '')
+        + (r.faltou.length ? `. Não achei neste aparelho: ${r.faltou.slice(0, 8).join(', ')}${r.faltou.length > 8 ? '…' : ''}` : '') + '.';
+    if (r.mudou) $('corrigir-texto').value = '';
+  };
+
   $('bt-sair-convite').onclick = () => {
     const p = atual();
     const presos = MOMENTOS.flatMap((m) => p.falas[m.id] || []).filter((f) => NA_FILA.includes(f.estado)).length
@@ -2883,6 +3015,13 @@ function ligar() {
     if (acao === 'gravar') return gravarFala(f.id);
     if (acao === 'voz-ia') return vozDaIA(p, achou.m, f);
     if (acao === 'voz-trocar') return trocarMinhaVoz(p, achou.m, f);
+    if (acao === 'texto-antes') {
+      const antes = f.antes;
+      delete f.antes;
+      mudarTexto(f, antes);
+      guardar(true);
+      return mandarResumo(p);
+    }
     if (acao === 'reenviar') return reenviarJa();
     if (acao === 'apagar-drive') return apagarFalaDoDrive(p, achou.m, f, alvo);
     if (acao === 'ouvir') {
